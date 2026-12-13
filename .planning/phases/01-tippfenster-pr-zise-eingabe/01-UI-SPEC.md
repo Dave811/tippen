@@ -1,7 +1,8 @@
 ---
 phase: "1"
 slug: "tippfenster-pr-zise-eingabe"
-status: draft
+status: approved
+reviewed_at: "2026-12-13"
 shadcn_initialized: false
 preset: none
 created: "2026-12-13"
@@ -343,6 +344,8 @@ All strings German, exactly as written (curly quotes „ “ and en dash – as 
 
 Applicable state considerations resolved: 15 covered, 2 backstop, 1 unresolved.
 
+> Post-verification probe (ui-consideration-probe, autonomous/--auto): proposed categories empty, loading, error, populated, partial, overflow, zero-one-many, long-text across 6 surfaces — all represented below with explicit resolutions; focus-lost overlay (probe: unclassified) is fully specified in Widget 5.
+
 | Category | Element(s) | Status | Resolution / Reason |
 |----------|------------|--------|---------------------|
 | empty | Diagnostics Live-Ereignisse list | ✅ covered | Zero events render the "Noch keine Anschläge" heading and body from the Copywriting Contract. |
@@ -407,12 +410,12 @@ Bundled asset provenance to record in the plan: `Hack-Bold.ttf` (Hack, MIT/Bitst
 
 ## Checker Sign-Off
 
-- [ ] Dimension 1 Copywriting: PASS
-- [ ] Dimension 2 Visuals: PASS
-- [ ] Dimension 3 Color: PASS
-- [ ] Dimension 4 Typography: PASS
-- [ ] Dimension 5 Spacing: PASS
-- [ ] Dimension 6 Registry Safety: PASS
-- [ ] Dimension 7 Inventory Provenance: PASS (section omitted — `Tool: none`)
+- [x] Dimension 1 Copywriting: PASS
+- [x] Dimension 2 Visuals: PASS
+- [x] Dimension 3 Color: PASS
+- [x] Dimension 4 Typography: PASS
+- [x] Dimension 5 Spacing: PASS
+- [x] Dimension 6 Registry Safety: PASS
+- [x] Dimension 7 Inventory Provenance: PASS (section omitted — `Tool: none`)
 
-**Approval:** pending
+**Approval:** approved 2026-12-13 (gsd-ui-checker, revision 1)
