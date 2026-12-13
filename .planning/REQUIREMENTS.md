@@ -118,12 +118,68 @@ Which phases cover which requirements. Updated during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
+| INPUT-01 | Phase 1 | Pending |
+| INPUT-02 | Phase 1 | Pending |
+| INPUT-03 | Phase 8 | Pending |
+| INPUT-04 | Phase 8 | Pending |
+| INPUT-05 | Phase 1 | Pending |
+| INPUT-06 | Phase 1 | Pending |
+| FLOW-01 | Phase 1 | Pending |
+| FLOW-02 | Phase 2 | Pending |
+| FLOW-03 | Phase 1 | Pending |
+| FLOW-04 | Phase 1 | Pending |
+| FLOW-05 | Phase 2 | Pending |
+| FLOW-06 | Phase 2 | Pending |
+| FLOW-07 | Phase 7 | Pending |
+| UNLK-01 | Phase 4 | Pending |
+| UNLK-02 | Phase 4 | Pending |
+| UNLK-03 | Phase 4 | Pending |
+| UNLK-04 | Phase 4 | Pending |
+| UNLK-05 | Phase 4 | Pending |
+| UNLK-06 | Phase 4 | Pending |
+| CHAR-01 | Phase 8 | Pending |
+| CHAR-02 | Phase 8 | Pending |
+| CHAR-03 | Phase 8 | Pending |
+| CHAR-04 | Phase 8 | Pending |
+| MODEL-01 | Phase 3 | Pending |
+| MODEL-02 | Phase 6 | Pending |
+| MODEL-03 | Phase 6 | Pending |
+| MODEL-04 | Phase 6 | Pending |
+| MODEL-05 | Phase 3 | Pending |
+| MODEL-06 | Phase 3 | Pending |
+| MODEL-07 | Phase 4 | Pending |
+| TEXT-01 | Phase 3 | Pending |
+| TEXT-02 | Phase 5 | Pending |
+| TEXT-03 | Phase 3 | Pending |
+| TEXT-04 | Phase 3 | Pending |
+| TEXT-05 | Phase 5 | Pending |
+| TEXT-06 | Phase 5 | Pending |
+| TEXT-07 | Phase 5 | Pending |
+| STAT-01 | Phase 4 | Pending |
+| STAT-02 | Phase 7 | Pending |
+| STAT-03 | Phase 7 | Pending |
+| STAT-04 | Phase 3 | Pending |
+| STAT-05 | Phase 7 | Pending |
+| STAT-06 | Phase 6 | Pending |
+| STAT-07 | Phase 7 | Pending |
+| STAT-08 | Phase 7 | Pending |
+| DATA-01 | Phase 2 | Pending |
+| DATA-02 | Phase 2 | Pending |
+| DATA-03 | Phase 2 | Pending |
+| LLM-01 | Phase 9 | Pending |
+| LLM-02 | Phase 9 | Pending |
+| LLM-03 | Phase 9 | Pending |
+| LLM-04 | Phase 9 | Pending |
 
 **Coverage:**
 - v1 requirements: 52 total
-- Mapped to phases: 0
-- Unmapped: 52 ⚠️
+- Mapped to phases: 52
+- Unmapped: 0 ✓
+
+**Cross-phase notes:**
+- TEXT-03 is delivered in Phase 3 for single keys through a generic weakness-item weighting; Phase 6 feeds bigrams/trigrams and confusion pairs into the same capped mechanism.
+- MODEL-03's Shift-error class is implemented and simulator-tested in Phase 6; it becomes observable in real typing once Shift unlocks in Phase 8.
 
 ---
 *Requirements defined: 2026-12-13*
-*Last updated: 2026-12-13 after initial definition*
+*Last updated: 2026-12-13 after roadmap creation (traceability filled)*
