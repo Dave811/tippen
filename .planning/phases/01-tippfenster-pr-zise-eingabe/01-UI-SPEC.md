@@ -67,9 +67,12 @@ Phase-1 layout constants (derived, all multiples of 4):
 | Key unit `U` | **56px** | One 1u key = 56 px pitch; key rect = `U·w − 4` (4 px gap); fixed, not scaled with window size |
 | Keyboard grid | 15 U × 5 rows = **840 × 280px** | ISO main block, see Keyboard geometry |
 | Keyboard panel | 872 × 312px | grid + 16 px padding on all sides, radius 8, fill `#1E222B` |
-| Practice-text line height | **56px** (36 px glyph) | 3 visible lines = 168 px |
+| Practice-text row height | **56px** (36 px glyph; ratio ≈ 1.56, chosen on the 8-pt grid) | 3 visible lines = 168 px |
 | Status bar height | **32px** | full width, bottom edge |
 | Diagnostics unit (mini keyboard) | 28px | 15 U = 420 px wide |
+| Diagnostics table row height | 20px | Label 14 × 1.4 rounded to the grid |
+
+The constants in this table are **layout constants, not spacing tokens**: they size widgets and are exempt from the xs–3xl token scale (all happen to be multiples of 4).
 
 Vertical stack at 1280×720 (top → bottom): window padding 24 → text area (flexible; min 192, 3-line block vertically centered inside it) → gap 32 → keyboard panel 312 (horizontally centered) → gap 24 → status bar 32. Minimum height check at 1024×640: 24 + 192 + 32 + 312 + 24 + 32 = 616 ≤ 640. Minimum width check: keyboard panel 872 ≤ 1024 − 2·24.
 
@@ -83,7 +86,7 @@ Exactly **4 sizes** and **2 weights** (400 Regular, 700 Bold). Single family: Ha
 
 | Role | Size | Weight | Line Height | Used for |
 |------|------|--------|-------------|----------|
-| Display | 36px | 400 | 1.5 (row = 56px) | Practice text only [D-05: 32–40 px range, 36 chosen] |
+| Display | 36px | 400 | 56px row (≈ 1.56) | Practice text only [D-05: 32–40 px range, 36 chosen] |
 | Heading | 24px | 700 | 1.2 | Blocking-overlay headline; "Diagnose" screen title |
 | Body | 16px | 400 (700 for panel titles) | 1.5 | Overlay body copy, pause message, diagnostics panel text and panel titles, letter/digit key caps, buttons |
 | Label | 14px | 400 | 1.4 | Status bar, table cells/headers, histogram axis labels, function-key caps (Tab, Backspace, Shift, Strg, Win, Alt, AltGr, Menü, Enter, Feststell) |
@@ -123,7 +126,7 @@ Accent reserved for: next-key frame on the on-screen keyboard, text-cursor under
 | Role | Value | Usage |
 |------|-------|-------|
 | Error / wrong key | `#FF5252` | Expected char while pending [D-03]; on-screen key flash for a wrong press [D-03]; "falsch" in diagnostics; capture-failure heading dot |
-| Caution | `#F59E0B` | Corrected-error mark [D-04]; blocking-state border and Caps-Lock key frame [D-19]; "Raster erkennbar" hint; `Nicht Deutsch` status dot |
+| Caution | `#F59E0B` | Corrected-error mark [D-04] (the sharing of this hue between the text mark and the blocking/warning uses is **intentional**: one "attention, something went wrong" meaning; the two never appear adjacent, the mark lives on dark practice text, the warnings on card borders, key frames and status dots); blocking-state border and Caps-Lock key frame [D-19]; "Raster erkennbar" hint; `Nicht Deutsch` status dot |
 | OK | `#4ADE80` | Status dot "Layout ok"; "richtig" in diagnostics; "Raster nicht erkennbar" |
 | Cursor block fill | `#2A3350` | Cell behind the current character (rounded 4) [default] |
 | Hairline | `#2E3442` | 1 px borders of cards/panels, table row separators |
@@ -178,7 +181,7 @@ Replaces text area + keyboard panel; the status bar stays visible. While open, *
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐ padding 24
-│ Diagnose                            [Messwerte kopieren] [Zurücksetzen] [Schließen]  │ Heading 24 bold
+│ Diagnose                            [Messwerte kopieren] [Zurücksetzen] [Diagnose schließen]  │ Heading 24 bold
 │ ┌ Live-Ereignisse (n) ──────────┐ ┌ Erfassung ─────────────────────────────────┐   │
 │ │ Zeit(ms) Scancode Flags Zeichen│ │ Modus, Layout-ID, Feststelltaste, 2. Quelle│   │
 │ │ Δt(ms) Wertung  … (≈16 rows,  │ ├ A/B-Vergleich ─────────────────────────────┤   │
@@ -191,6 +194,14 @@ Replaces text area + keyboard panel; the status bar stays visible. While open, *
 
 - Two columns: left 560 px fixed ("Live-Ereignisse"), right flexible (min 400 px). Panels: fill `#1E222B`, 1 px hairline, radius 8, padding md 16, gap md 16, panel titles Body 16 weight 700.
 - Right column order top → bottom: Erfassung · A/B-Vergleich · Jitter · Erkannte Tasten · Intervall-Histogramm (histogram takes the remaining height, min 160).
+
+---
+
+## Visual Focal Point (typing screen)
+
+1. **Primary anchor:** the current character cell (filled cursor block with accent underline) inside the practice text. The practice text (36 px, `#E6EAF2`, centered block in the largest unobstructed region) is the dominant element of the screen; typed text recedes (`#5A6278`) so the eye rests on the cursor line.
+2. **Secondary anchor:** the framed next key on the on-screen keyboard (3 px `#F2F5FA` frame plus glow), the only bright-framed element in the lower half. Cursor underline and next-key frame are the only two uses of the accent color, so they read as one linked "where next" pair.
+3. Everything else (status bar, locked pale keys) is deliberately low-contrast chrome. No other element may use full-saturation fills plus a bright frame at the same time.
 
 ---
 
@@ -261,20 +272,20 @@ The status bar contains nothing else (no WPM, no accuracy, no menu) — those ar
 
 ### 5. Focus-lost overlay [D-20]
 
-Dezent: scrim `#14161C` at 55% alpha over the **text area only**, a single centered Body 16 line in `#E6EAF2` — no card, no border, no icon. Appears on `WM_KILLFOCUS`/egui focus loss, removed immediately on focus regain (by click **or** key press / Alt-Tab). Events outside the own window are never captured (no global hook). Scoring of the first key after regain is an engine rule (see Phase 2 pause handling); the UI only removes the overlay.
+Dezent: scrim `#14161C` at 55% alpha over the **text area only**, a single centered Body 16 line in `#E6EAF2` — no card, no border, no icon. Appears on `WM_KILLFOCUS`/egui focus loss, removed immediately on focus regain (by click **or** key press / Alt-Tab). Events outside the own window are never captured (no global hook). **Phase 1 first-key rule (self-contained, no Phase 2 dependency):** on focus regain the capture layer (a) resets modifier and dead-key state and (b) ignores every key-up/key-down belonging to keys that were already held at regain time until those keys are released (held-key sync, so Alt-Tab/Win-key releases and synthetic events never score). The first genuinely new key-down after that is scored normally, flagged `first_after_focus`; it has no interval to a predecessor, so its `Δt` shows `—` in diagnostics and it is excluded from the jitter statistics. Clicking the window only removes the overlay and scores nothing.
 
 ### 6. Diagnostics panels [D-17, INPUT-06]
 
 | Panel | Content |
 |-------|---------|
 | Live-Ereignisse (n) | Ring buffer of the last **50** raw events, newest first, `ScrollArea` (vertical), row height 20, Label 14 monospace. Columns: `Zeit (ms)` (since app start, 3 decimals, e.g. `12345.678`), `Scancode` (`0x1E`), `Flags` (`Make`, `Break`, `E0`, combinable, e.g. `E0 Make`), `Zeichen` (typed char, `␣` as `Space`, `·` for none), `Δt (ms)` (1 decimal; `—` for the first event), `Wertung` (`richtig` `#4ADE80` / `falsch` `#FF5252` / `nicht gewertet` `#9AA3B5` / `Wiederholung (ignoriert)` `#9AA3B5`). Row separators 1 px hairline. |
-| Erfassung | Rows: `Modus` (A · Raw Input / B · Fenster-Hook), `Layout-ID` (`0x0407 · Deutsch (Deutschland)`), `Feststelltaste` (`aus` / `an` caution color), checkbox `Zweite Quelle zum Vergleich zuschalten` (the non-default source from the spike decision; default off) [D-18]. |
+| Erfassung | Rows: `Modus` (A · Raw Input / B · Fenster-Hook), `Layout-ID` (`0x0407 · Deutsch (Deutschland)`), `Feststelltaste` (`aus` / `an` caution color), **radio group `Wertende Quelle`** with the options `A · Raw Input` / `B · Fenster-Hook` (selects which source scores; default = the spike decision), and checkbox `Zweite Quelle zum Vergleich zuschalten` (runs the non-scoring source in parallel for the A/B comparison only; default off; never scores) [D-18]. **Recovery rule:** while the scoring source is in error, nothing scores (blocking card shown). Choosing the other option in `Wertende Quelle` starts that source as the scoring source; on success the card disappears at once, the status bar reads `Erfassung: {neue Quelle}` (dot/`Fehler` cleared) and typing resumes at the same character; if it also fails the card and `Erfassung: Fehler` stay. The choice lasts for the running session only (no persistence in Phase 1). F12 and the status-bar symbol are read from egui's own window input, not from the capture source, so Diagnose stays reachable when capture failed. |
 | A/B-Vergleich | With compare on: `Ereignisse verglichen: n`, `Differenz A−B (letzter): x µs`, `Median |Δ|: x µs`, `Max |Δ|: x µs`. Compare off: see Copywriting. |
 | Jitter | `Min`, `Median`, `p95` of key-to-key intervals in ms (1 decimal) + hint line: `16-ms-Raster: nicht erkennbar` (OK green) / `16-ms-Raster: erkennbar – Erfassung vermutlich frame-quantisiert` (caution) / `16-ms-Raster: zu wenige Daten (unter 100 Intervallen)` (muted). The detection heuristic is defined in the plan, not here. |
 | Erkannte Tasten | Mini keyboard (unit 28 → 420 × 140) using the same geometry; keys seen since open/reset filled in full finger color, unseen keys 1 px `#3A4152` outline with no fill; hover tooltip `Taste {Label} · Scancode {0x..} · {n}×`. No next-key highlight here. |
 | Intervall-Histogramm | `egui_plot` bar chart, last 1000 intervals, **2 ms bins**, x-range 0–600 ms (axis label `Intervall (ms)`), y axis `Anzahl`; bars `#4FA8F0`; no frame-rate gridlines. The point of the chart is to show absence of ~16 ms stair-stepping [INPUT-06]. |
 
-Header actions (Body 16 buttons, secondary style per token map, padding 16/8, gap 8): `Messwerte kopieren` (copies Min/Median/p95, raster hint, A/B figures and the event list as plain text to the clipboard — supports the written spike report, Success Criterion 4), `Zurücksetzen` (clears buffers only; nothing persistent exists in Phase 1, so no confirmation), `Schließen`.
+Header actions (Body 16 buttons, secondary style per token map, padding 16/8, gap 8): `Messwerte kopieren` (copies Min/Median/p95, raster hint, A/B figures and the event list as plain text to the clipboard — supports the written spike report, Success Criterion 4), `Zurücksetzen` (clears buffers only; nothing persistent exists in Phase 1, so no confirmation), `Diagnose schließen`.
 
 ---
 
@@ -295,6 +306,7 @@ Header actions (Body 16 buttons, secondary style per token map, padding 16/8, ga
 | Window resized | Text columns recompute (32–48) and re-wrap **only the not-yet-typed text**; the keyboard stays 56 px/unit centered; min size enforced. |
 | Caps Lock on / layout ≠ 0x0407 / capture failure / focus lost | Matching overlay (Widget 4/5); nothing scored while shown. |
 | App start | Window opens directly in the typing view with the cursor on the first character. No splash, no tutorial. [FLOW-01] |
+| Select other `Wertende Quelle` in Diagnose | Starts that source as the scoring source; clears capture-failure card and status error on success (see Widget 6 recovery rule). |
 | Window close (X) | Closes immediately; Phase 1 has no persistence, so no confirmation. |
 
 Accessibility notes: error is carried by color **and** tinted cell; next key by a frame shape; locked/unlocked by saturation **and** label brightness; finger identity additionally by key position. Practice text ≥ 14:1 contrast; dimmed text deliberately lower. No flashing faster than once per press (no photosensitive risk).
@@ -307,7 +319,7 @@ All strings German, exactly as written (curly quotes „ “ and en dash – as 
 
 | Element | Copy |
 |---------|------|
-| Primary CTA | None — typing is the primary action and requires no control. Only buttons: `Schließen` (diagnostics), `Messwerte kopieren`, `Zurücksetzen` |
+| Primary CTA | None — typing is the primary action and requires no control. Only buttons: `Diagnose schließen`, `Messwerte kopieren`, `Zurücksetzen` |
 | Empty state heading (diagnostics event list) | Noch keine Anschläge |
 | Empty state body | Drücke eine Taste, um die Erfassung zu prüfen. |
 | Empty histogram | Noch zu wenige Intervalle für ein Histogramm (mindestens 30). |
@@ -315,12 +327,12 @@ All strings German, exactly as written (curly quotes „ “ and en dash – as 
 | Focus-lost overlay | Pausiert – klicke oder tippe zum Fortsetzen [D-20] |
 | Blocking: Caps Lock | Heading: Feststelltaste ist an · Body: Drücke die Feststelltaste, um sie auszuschalten. Bis dahin wird nichts gewertet. [D-19] |
 | Blocking: layout | Heading: Tastaturlayout ist nicht Deutsch · Body: Windows verwendet gerade „{Layoutname}“ ({0x0409}). Wechsle zu „Deutsch (Deutschland)“, zum Beispiel mit Windows-Taste + Leertaste. Bis dahin wird nichts gewertet. |
-| Error state (capture failure) | Heading: Tastaturerfassung nicht verfügbar · Body: Die Eingabe konnte nicht gestartet werden ({Fehlercode}). Öffne die Diagnose (F12) und wähle die andere Erfassungsquelle, oder starte Tippen neu. Bis dahin wird nichts gewertet. |
+| Error state (capture failure) | Heading: Tastaturerfassung nicht verfügbar · Body: Die Eingabe konnte nicht gestartet werden ({Fehlercode}). Öffne die Diagnose (F12) und wähle unter „Wertende Quelle“ die andere Erfassungsquelle, oder starte Tippen neu. Bis dahin wird nichts gewertet. |
 | Status: layout ok / not ok | Layout: Deutsch (0407) · Layout: nicht Deutsch ({Name}, {0x0409}) |
 | Status: capture | Erfassung: A · Raw Input · Erfassung: B · Fenster-Hook · Erfassung: startet … · Erfassung: Fehler |
 | Status diagnostics item | Diagnose  F12 · Tooltips: Diagnose öffnen (F12) / Diagnose schließen (F12) |
 | Diagnostics title / panel titles | Diagnose · Live-Ereignisse ({n}) · Erfassung · A/B-Vergleich · Jitter · Erkannte Tasten · Intervall-Histogramm |
-| Diagnostics checkbox | Zweite Quelle zum Vergleich zuschalten |
+| Diagnostics source controls | Wertende Quelle: A · Raw Input / B · Fenster-Hook · Zweite Quelle zum Vergleich zuschalten |
 | Jitter hints | 16-ms-Raster: nicht erkennbar · 16-ms-Raster: erkennbar – Erfassung vermutlich frame-quantisiert · 16-ms-Raster: zu wenige Daten (unter 100 Intervallen) |
 | Wertung labels | richtig · falsch · nicht gewertet · Wiederholung (ignoriert) |
 | Destructive confirmation | None — Phase 1 has no destructive actions (`Zurücksetzen` clears in-memory diagnostics buffers only; window close needs no confirmation because nothing persists yet) |
@@ -339,7 +351,7 @@ Applicable state considerations resolved: 15 covered, 2 backstop, 1 unresolved.
 | empty | Intervall-Histogramm | ✅ covered | Fewer than 30 intervals render the documented "Noch zu wenige Intervalle" copy instead of an empty plot. |
 | partial | Histogram and Jitter KPIs | ✅ covered | 30–99 intervals show bars and Min/Median/p95 but the raster hint reads "zu wenige Daten (unter 100 Intervallen)". |
 | empty | A/B-Vergleich panel | ✅ covered | Second source off shows the documented "Zweite Quelle ist aus" copy; no zero-filled numbers. |
-| error | Capture start failure | ✅ covered | Blocking card with the "Tastaturerfassung nicht verfügbar" copy and a path to the other source via Diagnose; status shows `Erfassung: Fehler`. |
+| error | Capture start failure | ✅ covered | Blocking card with the "Tastaturerfassung nicht verfügbar" copy; recovery = switch `Wertende Quelle` in Diagnose (clears card and status on success) or restart; status shows `Erfassung: Fehler` until then. |
 | loading | Capture thread starting | ✅ covered | Status shows `Erfassung: startet …`; typing view is rendered but not scoring until the source reports ready; no spinner (startup is sub-second). |
 | long-text | Status-bar layout name | ✅ covered | Name truncated at 24 chars with `…`, full name in tooltip, hex ID always visible. |
 | long-text | Blocking-overlay body | ✅ covered | Card max width 640 px, body wraps, headline wraps; layout name may wrap inside quotes. |
