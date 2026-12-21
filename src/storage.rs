@@ -250,29 +250,7 @@ impl Store {
     }
 
     pub fn all_obs(&self) -> Vec<Obs> {
-        let ch = |s: Option<String>| s.and_then(|s| s.chars().next());
-        let Ok(mut st) = self.conn.prepare(
-            "SELECT session_id,t_ms,expected,typed,sc,correct,first_try,latency_ms,prev,prev2,next FROM keystroke ORDER BY id",
-        ) else {
-            return vec![];
-        };
-        st.query_map([], |r| {
-            Ok(Obs {
-                session_id: r.get(0)?,
-                t_ms: r.get(1)?,
-                expected: ch(r.get(2)?).unwrap_or(' '),
-                typed: ch(r.get(3)?),
-                sc: r.get::<_, i64>(4)? as u16,
-                correct: r.get(5)?,
-                first_try: r.get(6)?,
-                latency_ms: r.get::<_, Option<f64>>(7)?.map(|x| x as f32),
-                prev: ch(r.get(8)?),
-                prev2: ch(r.get(9)?),
-                next: ch(r.get(10)?),
-            })
-        })
-        .map(|it| it.filter_map(|x| x.ok()).collect())
-        .unwrap_or_default()
+        read_obs(&self.conn)
     }
 
     pub fn days(&self) -> Vec<DayRow> {
@@ -297,6 +275,34 @@ impl Store {
             .map(|it| it.filter_map(|x| x.ok()).collect())
             .unwrap_or_default()
     }
+}
+
+/// The only SQL -> `Obs` mapping: every keystroke row in insertion (`id`) order. Shared by
+/// `Store::all_obs` and the eval harness, which reads its own read-only connection.
+pub fn read_obs(conn: &Connection) -> Vec<Obs> {
+    let ch = |s: Option<String>| s.and_then(|s| s.chars().next());
+    let Ok(mut st) = conn.prepare(
+        "SELECT session_id,t_ms,expected,typed,sc,correct,first_try,latency_ms,prev,prev2,next FROM keystroke ORDER BY id",
+    ) else {
+        return vec![];
+    };
+    st.query_map([], |r| {
+        Ok(Obs {
+            session_id: r.get(0)?,
+            t_ms: r.get(1)?,
+            expected: ch(r.get(2)?).unwrap_or(' '),
+            typed: ch(r.get(3)?),
+            sc: r.get::<_, i64>(4)? as u16,
+            correct: r.get(5)?,
+            first_try: r.get(6)?,
+            latency_ms: r.get::<_, Option<f64>>(7)?.map(|x| x as f32),
+            prev: ch(r.get(8)?),
+            prev2: ch(r.get(9)?),
+            next: ch(r.get(10)?),
+        })
+    })
+    .map(|it| it.filter_map(|x| x.ok()).collect())
+    .unwrap_or_default()
 }
 
 /// Consecutive days (ending today, or yesterday if today's goal is not met yet) on which the

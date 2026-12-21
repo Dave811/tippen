@@ -22,7 +22,7 @@ Adaptive touch-typing trainer for German QWERTZ: no lessons, the user just types
 
 - Rust ≥ 1.95 (eframe 0.38 MSRV), target `x86_64-pc-windows-msvc`.
 - Run the app with `TIPPEN_DB` set to a scratch file when testing; without it the app writes into the user's real typing history under `%APPDATA%\tippen`.
-- `tls_reaches_api` (needs network, expects HTTP 401) and `recovery_time_by_stage` (exploratory simulation) are `#[ignore]`d; run them with `cargo test -- --ignored <name>`.
+- `tls_reaches_api` (needs network, expects HTTP 401), `recovery_time_by_stage` (exploratory simulation) and `prequential_vs_legacy` (eval harness; needs `TIPPEN_EVAL_DB` pointing to a copy of the DB, opened read-only) are `#[ignore]`d; run them with `cargo test -- --ignored <name>`.
 
 ## Conventions that differ from defaults
 

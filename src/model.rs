@@ -2,6 +2,12 @@
 //! model can be rebuilt at any time by replaying the log. Decay is count based (per observation
 //! of an item), which makes replays deterministic and lets old data lose weight.
 
+#[cfg(test)]
+mod eval;
+// Replay unit of the next model (AD-2); production use starts with the feature story (S2).
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod position;
+
 use crate::keymap::{Finger, keymap};
 use std::collections::{HashMap, HashSet};
 
