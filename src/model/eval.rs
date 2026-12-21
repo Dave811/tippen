@@ -2,6 +2,8 @@
 //! first-try errors per position, as log-loss in nats. Test-only; prints aggregate numbers only,
 //! never characters or per-key values (INV-4).
 
+use super::error_tree::{ErrorParams, ErrorTree};
+use super::features::replay_features;
 use super::position::{Position, PositionSplitter};
 use super::{Model, Obs, Stat};
 use std::collections::BTreeSet;
@@ -77,6 +79,37 @@ pub fn loso_legacy(obs: &[Obs]) -> Loso {
     r
 }
 
+/// v2 prequential: `ErrorTree` predicts each position from its features, then learns it.
+pub fn prequential_v2(obs: &[Obs], params: &ErrorParams) -> Report {
+    let mut tree = ErrorTree::new(*params);
+    let mut r = Report::default();
+    replay_features(obs, |f, pos| {
+        r.positions += 1;
+        r.errors += pos.first_try_error as usize;
+        r.nats += log_loss(tree.predict(f), pos.first_try_error);
+        tree.observe(f, pos);
+    });
+    r
+}
+
+/// v2 leave-one-session-out: per session (ascending), a fresh tree learns every other session
+/// and scores the held-out positions frozen.
+pub fn loso_v2(obs: &[Obs], params: &ErrorParams) -> Loso {
+    let sessions: BTreeSet<i64> = obs.iter().map(|o| o.session_id).collect();
+    let mut r = Loso { sessions: sessions.len(), ..Loso::default() };
+    for &held_out in &sessions {
+        let mut tree = ErrorTree::new(*params);
+        let train: Vec<Obs> = obs.iter().filter(|o| o.session_id != held_out).cloned().collect();
+        replay_features(&train, |f, pos| tree.observe(f, pos));
+        let test: Vec<Obs> = obs.iter().filter(|o| o.session_id == held_out).cloned().collect();
+        replay_features(&test, |f, pos| {
+            r.positions += 1;
+            r.nats += log_loss(tree.predict(f), pos.first_try_error);
+        });
+    }
+    r
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::features::{Fnv, features_hash, replay_features};
@@ -136,6 +169,63 @@ mod tests {
         assert!(close(r.nats, want), "{} vs {want}", r.nats);
     }
 
+    #[test]
+    fn v2_predicts_before_the_update() {
+        let p = ErrorParams::DEFAULT;
+        let log = [row(1, 'a', false, false, None), row(1, 'a', true, false, Some(400.0)), row(1, 'a', true, true, Some(200.0))];
+        let r = prequential_v2(&log, &p);
+        assert_eq!((r.positions, r.errors), (2, 1));
+        // first position: empty tree -> prior; second: tree after exactly one error (no context)
+        let mut tree = ErrorTree::new(p);
+        replay_features(&log[..2], |f, pos| tree.observe(f, pos));
+        let after_one = tree.key('a').p_err;
+        assert!(after_one > p.prior);
+        let want = -p.prior.ln() - (1.0 - after_one).ln();
+        assert!(close(r.nats, want), "{} vs {want}", r.nats);
+    }
+
+    #[test]
+    fn v2_counts_the_same_positions_as_legacy() {
+        let log = [
+            row(1, 'a', true, true, Some(200.0)),
+            row(1, 'b', false, false, None),
+            row(1, 'b', true, false, Some(300.0)),
+            row(1, 'c', false, false, None),
+            row(2, 'a', true, false, Some(200.0)),
+            row(2, 'c', true, true, Some(200.0)),
+        ];
+        let (l, v) = (prequential_legacy(&log), prequential_v2(&log, &ErrorParams::DEFAULT));
+        assert_eq!((v.positions, v.errors), (l.positions, l.errors));
+        assert_eq!((v.positions, v.errors), (4, 2));
+        let (ll, lv) = (loso_legacy(&log), loso_v2(&log, &ErrorParams::DEFAULT));
+        assert_eq!((lv.sessions, lv.positions), (ll.sessions, ll.positions));
+        assert!(lv.nats > 0.0);
+    }
+
+    #[test]
+    fn v2_loso_scores_with_a_frozen_tree_of_the_others() {
+        let p = ErrorParams::DEFAULT;
+        let log = [
+            row(1, 'a', false, false, None),
+            row(1, 'a', true, false, Some(300.0)),
+            row(2, 'a', true, true, Some(200.0)),
+            row(2, 'a', true, true, Some(200.0)),
+        ];
+        let r = loso_v2(&log, &p);
+        assert_eq!((r.sessions, r.positions), (2, 3));
+        // session 1 held out: tree of session 2 (two hits); session 2 held out: tree of one error
+        let tree_of = |rows: &[Obs]| {
+            let mut t = ErrorTree::new(p);
+            replay_features(rows, |f, pos| t.observe(f, pos));
+            t
+        };
+        let (t2, t1) = (tree_of(&log[2..]), tree_of(&log[..2]));
+        let p2 = t2.key('a').p_err;
+        let p1 = t1.key('a').p_err;
+        let want = -p2.ln() - 2.0 * (1.0 - p1).ln();
+        assert!(close(r.nats, want), "{} vs {want}", r.nats);
+    }
+
     /// Rows of the eval DB, or None when no path is given (the harness then skips).
     /// Panics with a path-free message when the file cannot be opened read-only.
     fn load_eval_db(path: Option<&std::ffi::OsStr>) -> Option<Vec<Obs>> {
@@ -191,6 +281,36 @@ mod tests {
             loso.positions,
             loso.nats / loso.positions.max(1) as f64
         );
+        let v2 = prequential_v2(&obs, &ErrorParams::DEFAULT);
+        let v2_loso = loso_v2(&obs, &ErrorParams::DEFAULT);
+        assert!(
+            v2.positions == pre.positions && v2.errors == pre.errors && v2_loso.positions == loso.positions,
+            "v2 split the log differently"
+        );
+        println!(
+            "v2 prequential: {:.1} nats ({:.4} per position), ratio to legacy {:.3}",
+            v2.nats,
+            v2.nats / v2.positions.max(1) as f64,
+            v2.nats / pre.nats
+        );
+        println!(
+            "v2 leave-one-session-out: {:.1} nats ({:.4} per position), ratio to legacy {:.3}",
+            v2_loso.nats,
+            v2_loso.nats / v2_loso.positions.max(1) as f64,
+            v2_loso.nats / loso.nats
+        );
+        assert!(
+            v2.nats <= 0.95 * pre.nats,
+            "gate failed: v2 prequential {:.1} nats > 0.95 x legacy {:.1} nats",
+            v2.nats,
+            pre.nats
+        );
+        assert!(
+            v2_loso.nats <= loso.nats,
+            "gate failed: v2 leave-one-session-out {:.1} nats > legacy {:.1} nats",
+            v2_loso.nats,
+            loso.nats
+        );
         // INV-2: two feature replays of the same rows are bit-identical
         let replay = || {
             let mut seq = Fnv::default();
@@ -206,5 +326,70 @@ mod tests {
         assert_eq!(a, b, "feature replays differ");
         assert_eq!(a.2, pre.positions, "feature replay split the log differently");
         println!("features: {} positions, {} word-start, deterministic", a.2, a.3);
+    }
+
+    /// Parameter sweep for `ErrorTree` (AD-11): `TIPPEN_EVAL_DB=<copy> cargo test
+    /// error_tree_sweep -- --ignored --nocapture`. Varies one parameter at a time around
+    /// `ErrorParams::DEFAULT`; prints parameter values and nats only.
+    #[test]
+    #[ignore]
+    fn error_tree_sweep() {
+        let Some(obs) = load_eval_db(std::env::var_os("TIPPEN_EVAL_DB").as_deref()) else {
+            println!("error_tree_sweep: TIPPEN_EVAL_DB not set, skipped");
+            return;
+        };
+        let legacy = prequential_legacy(&obs);
+        let legacy_loso = loso_legacy(&obs);
+        println!("legacy: prequential {:.1}, loso {:.1}", legacy.nats, legacy_loso.nats);
+        let d = ErrorParams::DEFAULT;
+        type Set = fn(&mut ErrorParams, f64);
+        let axes: [(&str, Set, &[f64]); 7] = [
+            ("prior", |p, v| p.prior = v, &[0.02, 0.035, 0.05, 0.08]),
+            ("a_global", |p, v| p.a_global = v, &[5.0, 30.0, 100.0]),
+            ("a_finger", |p, v| p.a_finger = v, &[5.0, 10.0, 20.0, 40.0, 80.0, 160.0]),
+            ("a_key", |p, v| p.a_key = v, &[3.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 240.0]),
+            ("a_prev", |p, v| p.a_prev = v, &[10.0, 20.0, 30.0, 50.0, 100.0, 200.0]),
+            ("a_next", |p, v| p.a_next = v, &[30.0, 50.0, 100.0, 200.0, 400.0, 1000.0]),
+            ("decay", |p, v| p.decay = v, &[0.95, 0.97, 0.98, 0.99, 0.995, 1.0]),
+        ];
+        let show = |label: &str, p: &ErrorParams| {
+            let (pre, loso) = (prequential_v2(&obs, p), loso_v2(&obs, p));
+            println!(
+                "{label:<16} prior {:.3} a {:>4}/{:>4}/{:>4}/{:>5}/{:>6} decay {:.3}: prequential {:.1} ({:.3}), loso {:.1} ({:.3})",
+                p.prior,
+                p.a_global,
+                p.a_finger,
+                p.a_key,
+                p.a_prev,
+                p.a_next,
+                p.decay,
+                pre.nats,
+                pre.nats / legacy.nats,
+                loso.nats,
+                loso.nats / legacy_loso.nats
+            );
+        };
+        show("default", &d);
+        // joint variations of the strongest axes (finger, key, decay)
+        for (a_finger, a_key, decay) in [
+            (20.0, 30.0, 0.98),
+            (40.0, 30.0, 0.98),
+            (40.0, 60.0, 0.98),
+            (80.0, 60.0, 0.98),
+            (20.0, 30.0, 0.99),
+            (40.0, 30.0, 0.99),
+            (40.0, 60.0, 0.99),
+            (20.0, 15.0, 0.99),
+        ] {
+            let p = ErrorParams { a_finger, a_key, decay, ..d };
+            show("joint", &p);
+        }
+        for (name, set, values) in axes {
+            for &v in values {
+                let mut p = d;
+                set(&mut p, v);
+                show(&format!("{name}={v}"), &p);
+            }
+        }
     }
 }

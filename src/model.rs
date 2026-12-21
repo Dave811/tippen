@@ -10,6 +10,8 @@ pub mod position;
 // Context features per position (S2); production use starts with the estimator stories.
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod features;
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod error_tree;
 
 use crate::keymap::{Finger, keymap};
 use std::collections::{HashMap, HashSet};
