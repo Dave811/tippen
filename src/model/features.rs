@@ -307,7 +307,8 @@ mod tests {
     fn changing_one_row_changes_the_hash() {
         let log = synthetic_log(7);
         let base = replay_hashes(&log);
-        let i = log.iter().position(|o| o.correct && o.latency_ms.is_some()).expect("latency row") + 5;
+        let (i, _) =
+            log.iter().enumerate().filter(|(_, o)| o.correct && o.latency_ms.is_some()).nth(5).expect("latency row");
         let mut changed = log.clone();
         changed[i].latency_ms = Some(changed[i].latency_ms.unwrap_or(0.0) + 300.0);
         let c = replay_hashes(&changed);
@@ -395,6 +396,13 @@ mod tests {
         let f = s.features(&hit(2, 'a', None));
         assert!(!f.after_error && f.recent_errors == 0.0);
         assert!(median.is_some() && s.ln_median() == median, "user median survives the session change");
+    }
+
+    #[test]
+    fn histogram_covers_latencies_below_the_pause() {
+        // BINS must grow with PAUSE_MS, or slower latencies pile up in the last bin
+        let last = ((log_lat(super::super::PAUSE_MS) - LAT_MIN_MS.ln()) / BIN_W).floor() as usize;
+        assert!(last < BINS, "BINS {BINS} too small for PAUSE_MS (needs {})", last + 1);
     }
 
     #[test]
