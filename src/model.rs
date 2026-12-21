@@ -91,6 +91,29 @@ impl Stat {
     }
 }
 
+/// How many of a key's most recent character positions the unlock check looks at.
+const RECENT_WINDOW: u32 = 100;
+
+/// First-try outcomes of a key's last `RECENT_WINDOW` character positions (bit set = miss).
+/// Unlike the decayed `Stat` rate this cannot be pushed down by a lucky clean streak.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Recent {
+    bits: u128,
+    n: u32,
+}
+
+impl Recent {
+    fn push(&mut self, miss: bool) {
+        let mask = (1u128 << RECENT_WINDOW) - 1;
+        self.bits = ((self.bits << 1) | miss as u128) & mask;
+        self.n = (self.n + 1).min(RECENT_WINDOW);
+    }
+    /// Share of positions in the window that needed a correction (0 when empty).
+    pub fn err_rate(&self) -> f64 {
+        if self.n == 0 { 0.0 } else { self.bits.count_ones() as f64 / self.n as f64 }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ErrClass {
     Neighbor,
@@ -152,6 +175,8 @@ pub struct Model {
     pub trigrams: HashMap<(char, char, char), Stat>,
     pub confusions: HashMap<(char, char), f64>,
     pub classes: HashMap<ErrClass, u64>,
+    /// Per key: first-try outcome of each recent completed position (gates stage unlocks).
+    pub recent: HashMap<char, Recent>,
     pub total: u64,
 }
 
@@ -176,6 +201,8 @@ impl Model {
             }
             return;
         }
+        // The correct press completes the position; any wrong press before it makes it a miss.
+        self.recent.entry(c).or_default().push(!o.first_try);
         if o.first_try {
             self.keys.entry(c).or_default().hit();
             if let Some(p) = o.prev {
@@ -402,9 +429,10 @@ pub fn char_ready(model: &Model, c: char, target: f64) -> Result<(), String> {
     if s.total < need {
         return Err(format!("{}/{} Anschläge", s.total, need));
     }
-    let e = s.err_rate();
+    // Errors over the last positions, not the streak-boosted decayed rate (bug 2).
+    let e = model.recent.get(&c).map_or(0.0, Recent::err_rate);
     if e > 0.08 {
-        return Err(format!("Fehler {:.0} % (max. 8 %)", e * 100.0));
+        return Err(format!("Fehler {:.0} % der letzten {} (max. 8 %)", e * 100.0, RECENT_WINDOW));
     }
     let need_wpm = target * 0.7;
     match s.wpm() {
@@ -492,6 +520,61 @@ mod tests {
             m.observe(&obs('a', true, 'a', 250.0));
         }
         assert!(m.key_weakness('a', 25.0) < before * 0.2);
+    }
+
+    /// BUG-01/02: a key that stays at ~12 % first-try errors must never unlock the next stage,
+    /// even though clean streaks of 10+ hits happen often at that rate. Every block of 25
+    /// positions holds exactly 3 misses (12 %) at seeded random places, so every window of
+    /// the last 100 positions holds at least 9 misses (> 8 %).
+    #[test]
+    fn unlock_gate_holds_at_12_percent() {
+        let mut rng = crate::textgen::Rng::new(0x5eed_0002);
+        let mut m = Model::default();
+        let mut longest_streak = 0;
+        let mut streak = 0;
+        for block in 0..40 {
+            let mut misses = [false; 25];
+            let mut placed = 0;
+            while placed < 3 {
+                let i = rng.range(25);
+                if !misses[i] {
+                    misses[i] = true;
+                    placed += 1;
+                }
+            }
+            for (i, &miss) in misses.iter().enumerate() {
+                if miss {
+                    m.observe(&obs('u', false, 'i', 0.0));
+                    let mut fix = obs('u', true, 'u', 250.0);
+                    fix.first_try = false;
+                    m.observe(&fix);
+                    streak = 0;
+                } else {
+                    m.observe(&obs('u', true, 'u', 250.0));
+                    streak += 1;
+                    longest_streak = longest_streak.max(streak);
+                }
+                if block * 25 + i >= 100 {
+                    let r = char_ready(&m, 'u', 0.0);
+                    assert!(r.is_err(), "u ready at position {}", block * 25 + i);
+                }
+            }
+        }
+        assert!(longest_streak >= STREAK_FIXED, "sequence must contain clean streaks");
+    }
+
+    /// BUG-02 on real data: replays a keystroke DB (opened read-only) given by TIPPEN_EVAL_DB;
+    /// skipped when the variable is unset. Target 0 WPM, so only the error rate can block.
+    #[test]
+    fn replay_real_db_u_not_ready() {
+        let Some(path) = std::env::var_os("TIPPEN_EVAL_DB") else { return };
+        let store = crate::storage::Store::open_read_only(std::path::Path::new(&path)).expect("open eval db");
+        let mut m = Model::default();
+        for o in store.all_obs() {
+            m.observe(&o);
+        }
+        let r = char_ready(&m, 'u', 0.0);
+        assert!(r.as_ref().is_err_and(|msg| msg.starts_with("Fehler")), "{r:?}");
     }
 
     #[test]

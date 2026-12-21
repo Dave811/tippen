@@ -1086,7 +1086,7 @@ impl App {
             ui.add_space(10.0);
             ui.strong("Freischaltung");
             ui.label(format!(
-                "Eine neue Taste kommt hinzu, wenn jedes bisherige Zeichen mindestens {} Anschläge hat, höchstens 8 % Fehler und mindestens {:.0} WPM (70 % des Ziels).",
+                "Eine neue Taste kommt hinzu, wenn jedes bisherige Zeichen mindestens {} Anschläge hat, höchstens 8 % Fehler bei den letzten 100 Malen und mindestens {:.0} WPM (70 % des Ziels).",
                 model::min_samples('a'),
                 self.target_wpm * 0.7
             ));
