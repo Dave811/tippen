@@ -5,7 +5,7 @@ use crate::model::{self, Model, Obs, STAGES, Stage, WeaknessModel};
 use crate::session::{Mark, Typing};
 use crate::storage::{self, DayRow, Store};
 use crate::stream::{ClaudeLedger, Step, Stream, Token};
-use crate::textgen::{GenCtx, TextGen};
+use crate::textgen::{GenCtx, Targets, TextGen};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -206,7 +206,8 @@ impl App {
         } else {
             None
         };
-        let ctx = GenCtx { allowed: &allowed, shift, key_w: &key_w, bigram_w: &bigram_w, confusions: &confusions, focus };
+        let targets = Targets::new(self.model.top_contexts(&allowed, 40));
+        let ctx = GenCtx { allowed: &allowed, shift, key_w: &key_w, bigram_w: &bigram_w, confusions: &confusions, focus, targets: &targets };
         f(&mut self.gen_, &ctx)
     }
 
@@ -421,10 +422,18 @@ impl App {
                 self.store.delete_sentence(id);
             }
             self.retarget();
-            if !w.errors.is_empty() && self.stream.priority_len() < 6 {
-                // Targeted repetition: the word again + words with the same letter pair.
-                let rep = self.with_ctx(|g, ctx| g.repair_words(ctx, &w.word, &w.errors));
-                self.stream.push_priority_front(rep.into_iter().map(|t| (t, "Wiederholung")).collect());
+            self.stream.word_typed();
+            if !w.errors.is_empty() {
+                // The word itself comes back only after `REPEAT_AFTER` more words (A-5).
+                let (allowed, _) = self.allowed();
+                if w.word.chars().count() <= 14 && w.word.chars().all(|c| allowed.contains(&c)) {
+                    self.stream.schedule_repeat(w.word.clone(), "Wiederholung");
+                }
+                if self.stream.priority_len() < 6 {
+                    // Targeted practice now: words with the same letter pair.
+                    let rep = self.with_ctx(|g, ctx| g.repair_words(ctx, &w.word, &w.errors));
+                    self.stream.push_priority_front(rep.into_iter().map(|t| (t, "Wiederholung")).collect());
+                }
             }
             self.flush();
             self.try_unlock();

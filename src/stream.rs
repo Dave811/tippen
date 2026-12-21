@@ -52,7 +52,18 @@ pub struct Stream {
     /// sentence whose rest is still queued in the generator (beats priority tokens)
     open: Option<u64>,
     guard: usize,
+    /// repetitions of mistyped words waiting until enough words were typed: (text, hint, due)
+    delayed: VecDeque<(String, &'static str, usize)>,
+    /// words typed since start (clock for `delayed`)
+    typed: usize,
 }
+
+/// A mistyped word comes back only after this many further typed words (A-5: an immediate
+/// repetition failed 36 % of the time).
+pub const REPEAT_AFTER: usize = 30;
+/// At most this many delayed repetitions wait; the oldest gives way. Equal to `REPEAT_AFTER`:
+/// at most one is scheduled per typed word, so a due-pending one is never dropped.
+const REPEAT_CAP: usize = REPEAT_AFTER;
 
 impl Stream {
     /// Prepend priority tokens (keeping their order) before the ones already waiting.
@@ -64,6 +75,34 @@ impl Stream {
 
     pub fn priority_len(&self) -> usize {
         self.priority.len()
+    }
+
+    /// Repeat `text` once `REPEAT_AFTER` more words have been typed. A text that is already
+    /// waiting (delayed or in the priority queue) is not queued twice.
+    pub fn schedule_repeat(&mut self, text: String, hint: &'static str) {
+        if text.is_empty() || self.delayed.iter().any(|d| d.0 == text) || self.priority.iter().any(|p| p.0 == text) {
+            return;
+        }
+        if self.delayed.len() >= REPEAT_CAP {
+            self.delayed.pop_front();
+        }
+        self.delayed.push_back((text, hint, self.typed + REPEAT_AFTER));
+    }
+
+    /// A word was typed: due repetitions move to the back of the priority queue.
+    pub fn word_typed(&mut self) {
+        self.typed += 1;
+        while self.delayed.front().is_some_and(|d| d.2 <= self.typed) {
+            let (text, hint, _) = self.delayed.pop_front().unwrap();
+            if !self.priority.iter().any(|p| p.0 == text) {
+                self.priority.push_back((text, hint));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub fn delayed_len(&self) -> usize {
+        self.delayed.len()
     }
 
     /// Next thing to do while filling up to `target` upcoming characters. A started sentence
@@ -167,6 +206,7 @@ impl Stream {
         let end = self.abs_offset + typing.text.len();
         self.pushed.retain(|p| p.start < end);
         self.priority.clear();
+        self.delayed.clear();
         self.open = None;
     }
 
@@ -409,6 +449,45 @@ mod tests {
             led.word_typed(None);
         }
         assert!(led.may_inject());
+    }
+
+    /// A-5: a scheduled repetition enters the stream only after `REPEAT_AFTER` typed words,
+    /// then exactly once; duplicates are not queued; `clear_upcoming` drops waiting ones.
+    #[test]
+    fn delayed_repetition_after_thirty_words() {
+        let mut ty = Typing::new(1);
+        let mut st = Stream::default();
+        let mut g = FakeGen::new(vec![]);
+        st.schedule_repeat("rep".into(), "Wiederholung");
+        st.schedule_repeat("rep".into(), "Wiederholung");
+        assert_eq!(st.delayed_len(), 1, "never twice queued");
+        st.fill(&mut ty, 12, || g.next());
+        for i in 0..REPEAT_AFTER {
+            assert!(!text(&ty).contains("rep"), "after {i} words: {}", text(&ty));
+            assert_eq!(st.priority_len(), 0);
+            st.word_typed();
+            let keep = st.retarget(&mut ty, 2);
+            g.drop(keep);
+            st.fill(&mut ty, 12, || g.next());
+        }
+        assert_eq!(text(&ty).matches("rep").count(), 1, "{}", text(&ty));
+        assert_eq!(st.delayed_len(), 0);
+        // released while still in the priority queue: scheduling again does not duplicate
+        st.schedule_repeat("x".into(), "W");
+        st.push_priority_front(vec![("x".into(), "W")]);
+        st.schedule_repeat("x".into(), "W");
+        assert_eq!(st.delayed_len(), 1);
+        for _ in 0..REPEAT_AFTER {
+            st.word_typed();
+        }
+        assert_eq!(st.priority_len(), 1, "x is already waiting in the priority queue");
+        // cap and clear
+        for i in 0..REPEAT_CAP + 10 {
+            st.schedule_repeat(format!("w{i}"), "W");
+        }
+        assert_eq!(st.delayed_len(), REPEAT_CAP);
+        st.clear_upcoming(&mut ty);
+        assert_eq!((st.delayed_len(), st.priority_len()), (0, 0));
     }
 
     #[test]

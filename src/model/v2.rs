@@ -154,6 +154,54 @@ impl V2 {
         v
     }
 
+    /// Contexts in which a key fails more often than on its own: `(prev, key, next, weight)`
+    /// with weight in [0, 4] (excess error over the key × 10). Pairs from both context maps
+    /// with enough data, plus triples that combine a key's kept prev- and next-contexts. Only
+    /// characters in `allowed` (incl. `' '` at word edges); sorted by weight, at most `n`.
+    /// Deterministic: iterates only the sorted pair maps and `BTreeMap`s (AD-3).
+    pub fn top_contexts(&self, allowed: &HashSet<char>, n: usize) -> Vec<(Option<char>, char, Option<char>, f64)> {
+        let excess = |p: Option<char>, c: char, nx: Option<char>| {
+            ((self.err.context(p, c, nx) - self.err_rate(c)).max(0.0) * 10.0).min(4.0)
+        };
+        let mut v = Vec::new();
+        let mut prevs: BTreeMap<char, Vec<char>> = BTreeMap::new();
+        let mut nexts: BTreeMap<char, Vec<char>> = BTreeMap::new();
+        for ((a, b), n_prev, n_next) in self.err.pairs() {
+            if !allowed.contains(&a) || !allowed.contains(&b) {
+                continue;
+            }
+            if n_prev >= PAIR_MIN_N {
+                let w = excess(Some(a), b, None);
+                if w > 0.05 {
+                    v.push((Some(a), b, None, w));
+                    prevs.entry(b).or_default().push(a);
+                }
+            }
+            if n_next >= PAIR_MIN_N {
+                let w = excess(None, a, Some(b));
+                if w > 0.05 {
+                    v.push((None, a, Some(b), w));
+                    nexts.entry(a).or_default().push(b);
+                }
+            }
+        }
+        for (&c, ps) in &prevs {
+            let Some(ns) = nexts.get(&c) else { continue };
+            for &p in ps {
+                for &nx in ns {
+                    let w = excess(Some(p), c, Some(nx));
+                    if w > 0.05 {
+                        v.push((Some(p), c, Some(nx), w));
+                    }
+                }
+            }
+        }
+        // stable: ties keep the deterministic insertion order
+        v.sort_by(|a, b| b.3.total_cmp(&a.3));
+        v.truncate(n);
+        v
+    }
+
     /// Weakest characters among `allowed` (same contract as legacy `Model::weakest`).
     pub fn weakest(&self, allowed: &HashSet<char>, n: usize) -> Vec<(char, f64)> {
         let mut cs: Vec<char> = allowed.iter().copied().filter(|c| *c != ' ' && self.seen(*c) >= MIN_SEEN).collect();
@@ -271,6 +319,27 @@ pub(crate) mod tests {
         assert_eq!(m.bigram_weakness('l', 'k'), top[0].1);
         // an unseen pair has no weakness
         assert_eq!(m.bigram_weakness('q', 'k'), 0.0);
+    }
+
+    #[test]
+    fn planted_context_is_the_top_context() {
+        let log = context_log(3, 1500);
+        let m = replay(&log);
+        let allowed: HashSet<char> = "asdfjklö ".chars().collect();
+        let top = m.top_contexts(&allowed, 40);
+        // the planted context leads; a triple refining it (e.g. `l k ␣`) may rank first
+        assert_eq!((top[0].0, top[0].1), (Some('l'), 'k'), "{} contexts", top.len());
+        let first_pair = top.iter().find(|t| t.0.is_none() || t.2.is_none()).unwrap();
+        assert_eq!((first_pair.0, first_pair.1, first_pair.2), (Some('l'), 'k', None));
+        assert!(top.len() <= 40);
+        assert!(top.iter().all(|t| t.3.is_finite() && t.3 > 0.05 && t.3 <= 4.0));
+        assert!(top.windows(2).all(|w| w[0].3 >= w[1].3), "sorted by weight");
+        // deterministic: a second replay gives the same list
+        assert_eq!(top, replay(&log).top_contexts(&allowed, 40));
+        // a locked character never appears
+        let no_l: HashSet<char> = "asdfjkö ".chars().collect();
+        let t = m.top_contexts(&no_l, 40);
+        assert!(t.iter().all(|(p, c, nx, _)| *c != 'l' && *p != Some('l') && *nx != Some('l')));
     }
 
     #[test]

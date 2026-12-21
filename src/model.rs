@@ -368,6 +368,22 @@ impl Model {
         }
     }
 
+    /// Contexts `(prev, key, next, weight)` the text generator should practise, only over
+    /// `allowed` characters. Legacy has no context level: its pair weaknesses become
+    /// `(Some(a), b, None)`.
+    pub fn top_contexts(&self, allowed: &HashSet<char>, n: usize) -> Vec<(Option<char>, char, Option<char>, f64)> {
+        match self.mode {
+            WeaknessModel::V2 => self.v2.top_contexts(allowed, n),
+            WeaknessModel::Legacy => self
+                .legacy_top_bigrams(usize::MAX)
+                .into_iter()
+                .filter(|((a, b), _)| allowed.contains(a) && allowed.contains(b))
+                .take(n)
+                .map(|((a, b), w)| (Some(a), b, None, w.min(4.0)))
+                .collect(),
+        }
+    }
+
     pub fn top_trigrams(&self, n: usize) -> Vec<((char, char, char), f64)> {
         match self.mode {
             WeaknessModel::V2 => Vec::new(),
@@ -818,6 +834,35 @@ mod tests {
         assert!(m.top_trigrams(5).is_empty());
         assert_eq!(m.trigram_weakness('l', 'l', 'k'), 0.0);
         assert!(m.bigram_weakness('l', 'k') > 0.05);
+    }
+
+    /// `top_contexts` follows the mode: V2 contexts, or legacy pairs as `(Some(a), b, None)`;
+    /// locked characters are filtered in both.
+    #[test]
+    fn top_contexts_follow_the_mode() {
+        let log = v2::tests::context_log(3, 1500);
+        let mut m = Model::default();
+        log.iter().for_each(|o| m.observe(o));
+        let allowed: HashSet<char> = "asdfjklö ".chars().collect();
+        let v = m.top_contexts(&allowed, 40);
+        assert_eq!((v[0].0, v[0].1), (Some('l'), 'k'));
+        assert!(v.iter().any(|t| (t.0, t.1, t.2) == (Some('l'), 'k', None)));
+        m.set_mode(WeaknessModel::Legacy);
+        let l = m.top_contexts(&allowed, 40);
+        let mut expect: Vec<_> = m.top_bigrams(usize::MAX).into_iter().map(|((a, b), w)| (Some(a), b, None, w)).collect();
+        expect.truncate(40);
+        let key = |v: &[(Option<char>, char, Option<char>, f64)]| {
+            let mut k: Vec<_> = v.iter().map(|t| (t.0, t.1, t.2, format!("{:.9}", t.3))).collect();
+            k.sort();
+            k
+        };
+        assert_eq!(key(&l), key(&expect));
+        assert!(l.iter().all(|t| t.2.is_none() && t.0.is_some()));
+        let no_l: HashSet<char> = "asdfjkö ".chars().collect();
+        for mode in MODES {
+            m.set_mode(mode);
+            assert!(m.top_contexts(&no_l, 40).iter().all(|(p, c, nx, _)| *c != 'l' && *p != Some('l') && *nx != Some('l')));
+        }
     }
 
     #[test]
