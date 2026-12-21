@@ -1091,6 +1091,15 @@ impl App {
                 }
             });
 
+            // error context of the weakest key (only here, never during practice)
+            if let Some(text) =
+                self.model.weakest(&allowed, self.target_wpm, 1).first().and_then(|(c, _)| self.model.context_explanation(*c))
+            {
+                ui.add_space(10.0);
+                ui.strong("Fehlerkontext");
+                ui.label(text);
+            }
+
             ui.add_space(10.0);
             self.cost_view(ui);
 

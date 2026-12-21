@@ -15,6 +15,11 @@ pub mod latency;
 // Hierarchical error estimate (S3); `predict` serves the harness until the context layer (S8).
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod error_tree;
+// Logistic context layer (S8); prediction serves tests and the harness until it passes its gate.
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod context_lr;
+// Descriptive error context per key for the statistics view (S8).
+pub mod explain;
 // Facade source of the self-learning model (S5).
 pub mod v2;
 
@@ -374,6 +379,12 @@ impl Model {
             WeaknessModel::V2 => self.v2.wpm(c),
             WeaknessModel::Legacy => self.keys.get(&c).and_then(Stat::wpm),
         }
+    }
+
+    /// Error context of `c` as one German sentence for the statistics view. Mode-independent:
+    /// only V2 keeps contexts. `None` when `c` is rarely seen or has no first-try errors.
+    pub fn context_explanation(&self, c: char) -> Option<String> {
+        self.v2.explain(c)
     }
 
     /// Legacy weakness in [0, 4]: mistakes weigh most (absolute and relative to the learner's

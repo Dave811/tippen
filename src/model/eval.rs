@@ -2,6 +2,7 @@
 //! first-try errors per position, as log-loss in nats. Test-only; prints aggregate numbers only,
 //! never characters or per-key values (INV-4).
 
+use super::context_lr::ContextLr;
 use super::features::FeatureState;
 use super::latency::LatencyModel;
 use super::error_tree::{ErrorParams, ErrorTree};
@@ -158,6 +159,51 @@ pub fn loso_v2(obs: &[Obs], params: &ErrorParams) -> Loso {
     r
 }
 
+/// Tree + context layer prequential (AD-6): the tree predicts `p0`, the layer turns it into the
+/// scored probability, then both learn the position (`ErrorParams::DEFAULT` tree).
+pub fn prequential_ctx(obs: &[Obs], lr: f64, l2: f64) -> Report {
+    let mut tree = ErrorTree::new(ErrorParams::DEFAULT);
+    let mut ctx = ContextLr::with_rate(lr, l2);
+    let mut r = Report::default();
+    replay_features(obs, |f, pos| {
+        let p0 = tree.predict(f);
+        r.positions += 1;
+        r.errors += pos.first_try_error as usize;
+        r.nats += log_loss(ctx.predict(p0, f), pos.first_try_error);
+        ctx.observe(p0, f, pos.first_try_error);
+        tree.observe(f, pos);
+    });
+    r
+}
+
+/// Tree + context layer leave-one-session-out: both learn every other session, then score the
+/// held-out positions frozen.
+pub fn loso_ctx(obs: &[Obs]) -> Loso {
+    let sessions: BTreeSet<i64> = obs.iter().map(|o| o.session_id).collect();
+    let mut r = Loso { sessions: sessions.len(), ..Loso::default() };
+    for &held_out in &sessions {
+        let mut tree = ErrorTree::new(ErrorParams::DEFAULT);
+        let mut ctx = ContextLr::default();
+        let train: Vec<Obs> = obs.iter().filter(|o| o.session_id != held_out).cloned().collect();
+        replay_features(&train, |f, pos| {
+            ctx.observe(tree.predict(f), f, pos.first_try_error);
+            tree.observe(f, pos);
+        });
+        let test: Vec<Obs> = obs.iter().filter(|o| o.session_id == held_out).cloned().collect();
+        replay_features(&test, |f, pos| {
+            r.positions += 1;
+            r.nats += log_loss(ctx.predict(tree.predict(f), f), pos.first_try_error);
+        });
+    }
+    r
+}
+
+/// Gate of the context layer (fixed before measuring, S8 plan): prequential gain of at least
+/// max(5 nats, 0.5 %) over the tree, and no LOSO loss.
+pub fn context_gate(tree_pre: f64, ctx_pre: f64, tree_loso: f64, ctx_loso: f64) -> bool {
+    ctx_pre <= tree_pre - (0.005 * tree_pre).max(5.0) && ctx_loso <= tree_loso
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::features::{Fnv, features_hash, replay_features};
@@ -300,6 +346,32 @@ mod tests {
         assert!(close(r.nats, want), "{} vs {want}", r.nats);
     }
 
+    #[test]
+    fn context_layer_without_learning_equals_the_tree() {
+        let log = super::super::v2::tests::context_log(2, 400);
+        let tree = prequential_v2(&log, &ErrorParams::DEFAULT);
+        let frozen = prequential_ctx(&log, 0.0, 0.0);
+        assert_eq!(frozen, tree);
+        let ctx = prequential_ctx(&log, super::super::context_lr::LR, super::super::context_lr::L2);
+        assert_eq!((ctx.positions, ctx.errors), (tree.positions, tree.errors));
+        assert!(ctx.nats.is_finite() && ctx.nats > 0.0);
+        let (tl, cl) = (loso_v2(&log, &ErrorParams::DEFAULT), loso_ctx(&log));
+        assert_eq!((cl.sessions, cl.positions), (tl.sessions, tl.positions));
+        assert!(cl.nats.is_finite() && cl.nats > 0.0);
+        assert_eq!(loso_ctx(&[]), Loso::default());
+    }
+
+    #[test]
+    fn context_gate_needs_a_real_gain_and_no_loso_loss() {
+        // 0.5 % of 1500 = 7.5 nats
+        assert!(context_gate(1500.0, 1492.5, 900.0, 900.0));
+        assert!(!context_gate(1500.0, 1493.0, 900.0, 800.0));
+        assert!(!context_gate(1500.0, 1400.0, 900.0, 900.1));
+        // small totals: at least 5 nats
+        assert!(!context_gate(100.0, 96.0, 50.0, 40.0));
+        assert!(context_gate(100.0, 95.0, 50.0, 40.0));
+    }
+
     /// Rows of the eval DB, or None when no path is given (the harness then skips).
     /// Panics with a path-free message when the file cannot be opened read-only.
     fn load_eval_db(path: Option<&std::ffi::OsStr>) -> Option<Vec<Obs>> {
@@ -406,6 +478,35 @@ mod tests {
             lat.legacy_mse, lat.v2_mse, lat.positions, lat.word_start_factor
         );
         assert!(lat.v2_mse < lat.legacy_mse, "latency model does not beat the legacy EWMA");
+        // S8: context layer on top of the tree, gate fixed before measuring
+        use super::super::context_lr::{L2, LR};
+        let ctx = prequential_ctx(&obs, LR, L2);
+        let ctx_loso = loso_ctx(&obs);
+        assert!(ctx.positions == v2.positions && ctx_loso.positions == v2_loso.positions, "context layer split the log differently");
+        let gate = context_gate(v2.nats, ctx.nats, v2_loso.nats, ctx_loso.nats);
+        println!(
+            "context layer prequential: tree {:.1} nats, tree+lr {:.1} nats, gain {:.1} nats (needed {:.1})",
+            v2.nats,
+            ctx.nats,
+            v2.nats - ctx.nats,
+            (0.005 * v2.nats).max(5.0)
+        );
+        println!(
+            "context layer leave-one-session-out: tree {:.1} nats, tree+lr {:.1} nats, gain {:.1} nats",
+            v2_loso.nats,
+            ctx_loso.nats,
+            v2_loso.nats - ctx_loso.nats
+        );
+        for lr in [0.005, 0.05] {
+            let r = prequential_ctx(&obs, lr, L2);
+            println!("context layer prequential gain at lr {lr}: {:.1} nats (information only)", v2.nats - r.nats);
+        }
+        println!("context layer gate: {}, ACTIVE = {}", if gate { "pass" } else { "fail" }, ContextLr::ACTIVE);
+        if ContextLr::ACTIVE {
+            assert!(gate, "context layer is ACTIVE but fails its gate");
+        } else {
+            println!("context layer: inactive, weights stay 0");
+        }
     }
 
     /// Parameter sweep for `ErrorTree` (AD-11): `TIPPEN_EVAL_DB=<copy> cargo test

@@ -81,6 +81,11 @@ impl FeatureState {
         None
     }
 
+    /// Median latency of the user in ms (bin centre), None before the first latency.
+    pub fn median_ms(&self) -> Option<f64> {
+        self.ln_median().map(f64::exp)
+    }
+
     /// Features of the position that starts with `o`. Reads only `session_id`, `expected`,
     /// `prev`, `next` and the keymap, never the outcome fields.
     pub fn features(&self, o: &Obs) -> Features {
