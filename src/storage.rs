@@ -66,6 +66,15 @@ impl Store {
         Self::init(Connection::open_in_memory().unwrap(), PathBuf::new()).unwrap()
     }
 
+    /// Opens an existing DB read-only, without creating tables or changing pragmas (evaluation
+    /// tests replay a copy of real data). The DB file is not written, but SQLite may still
+    /// create `-shm`/`-wal` sidecars next to a WAL-mode file.
+    #[cfg(test)]
+    pub fn open_read_only(path: &std::path::Path) -> rusqlite::Result<Store> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(Store { conn, path: path.to_path_buf() })
+    }
+
     fn init(conn: Connection, path: PathBuf) -> rusqlite::Result<Store> {
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
