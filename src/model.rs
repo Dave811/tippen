@@ -13,6 +13,8 @@ pub mod features;
 // Word-internal key latency (S4); production use starts with the facade switch (S5).
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod latency;
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod error_tree;
 
 use crate::keymap::{Finger, keymap};
 use std::collections::{HashMap, HashSet};
