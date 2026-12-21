@@ -79,6 +79,7 @@ pub fn loso_legacy(obs: &[Obs]) -> Loso {
 
 #[cfg(test)]
 mod tests {
+    use super::super::features::{Fnv, features_hash, replay_features};
     use super::super::position::tests::row;
     use super::*;
 
@@ -190,5 +191,20 @@ mod tests {
             loso.positions,
             loso.nats / loso.positions.max(1) as f64
         );
+        // INV-2: two feature replays of the same rows are bit-identical
+        let replay = || {
+            let mut seq = Fnv::default();
+            let (mut n, mut word_start) = (0usize, 0usize);
+            let state = replay_features(&obs, |f, _| {
+                seq.u64(features_hash(f));
+                n += 1;
+                word_start += f.word_start as usize;
+            });
+            (state.state_hash(), seq.finish(), n, word_start)
+        };
+        let (a, b) = (replay(), replay());
+        assert_eq!(a, b, "feature replays differ");
+        assert_eq!(a.2, pre.positions, "feature replay split the log differently");
+        println!("features: {} positions, {} word-start, deterministic", a.2, a.3);
     }
 }
