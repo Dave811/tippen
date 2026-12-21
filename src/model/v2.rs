@@ -4,7 +4,9 @@
 //! replayed rows (INV-2): only `BTreeMap`s and sorted `Vec`s, all math in `f64`.
 
 use super::Obs;
+use super::context_lr::{self, ContextLr};
 use super::error_tree::ErrorTree;
+use super::explain::Explainer;
 use super::features::{FeatureState, Fnv};
 use super::latency::LatencyModel;
 use super::position::PositionSplitter;
@@ -39,6 +41,10 @@ pub struct V2 {
     feat: FeatureState,
     err: ErrorTree,
     lat: LatencyModel,
+    /// logistic context layer (AD-6); only learns when `ContextLr::ACTIVE`
+    ctx: ContextLr,
+    /// descriptive error context per key for the statistics view
+    explain: Explainer,
     /// finished positions per key
     seen: BTreeMap<char, u64>,
     refs: Cell<Option<Refs>>,
@@ -57,9 +63,15 @@ impl V2 {
         let Some(pos) = self.split.push(o) else { return };
         // features from the first row, before the outcome is learned (same as `replay_features`)
         let f = self.feat.features(&pos.rows[0]);
+        if ContextLr::ACTIVE {
+            // tree estimate before it learns the position (AD-6 offset)
+            let p0 = self.err.predict(&f);
+            self.ctx.observe(p0, &f, pos.first_try_error);
+        }
         self.err.observe(&f, &pos);
         self.lat.observe(&f, &pos);
         *self.seen.entry(pos.key).or_default() += 1;
+        self.explain.observe(&f, &pos, self.feat.median_ms());
         self.feat.update(&pos);
         self.refs.set(None);
     }
@@ -152,6 +164,19 @@ impl V2 {
         v
     }
 
+    /// One German sentence on the error context of `c` for the statistics view; `None` for
+    /// rarely seen keys and keys without first-try errors.
+    pub fn explain(&self, c: char) -> Option<String> {
+        if self.seen(c) < MIN_SEEN {
+            return None;
+        }
+        let mut s = self.explain.explain(c, &self.err)?;
+        if ContextLr::ACTIVE && self.ctx.weights()[context_lr::W_TEMPO] > 0.1 {
+            s.push_str(" Insgesamt steigt die Fehlerquote bei hohem Tempo.");
+        }
+        Some(s)
+    }
+
     /// Stable hash of the whole V2 state (FNV-1a 64).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn state_hash(&self) -> u64 {
@@ -159,6 +184,8 @@ impl V2 {
         h.u64(self.feat.state_hash());
         h.u64(self.err.state_hash());
         h.u64(self.lat.state_hash());
+        h.u64(self.ctx.state_hash());
+        h.u64(self.explain.state_hash());
         h.u64(self.seen.len() as u64);
         for (c, n) in &self.seen {
             h.u64(*c as u64);
@@ -257,6 +284,37 @@ pub(crate) mod tests {
         let mut changed = log.clone();
         changed[50].first_try = !changed[50].first_try;
         assert_ne!(a.state_hash(), replay(&changed).state_hash());
+    }
+
+    #[test]
+    fn explanations_are_deterministic_and_need_data() {
+        let log = context_log(3, 1500);
+        let (a, b) = (replay(&log), replay(&log));
+        assert_eq!(a.state_hash(), b.state_hash());
+        let s = a.explain('k').expect("k has errors");
+        assert!(s.contains("nach „l“"), "{s}");
+        assert_eq!(Some(s), b.explain('k'));
+        for c in "asdfjklö".chars() {
+            assert_eq!(a.explain(c), b.explain(c));
+        }
+        // unseen and rarely seen keys have no explanation
+        assert_eq!(a.explain('q'), None);
+        let mut few = Vec::new();
+        for _ in 0..4 {
+            few.push(row(1, 'q', false, false, None));
+            few.push(row(1, 'q', true, false, Some(300.0)));
+        }
+        assert_eq!(replay(&few).explain('q'), None);
+    }
+
+    #[test]
+    fn inactive_context_layer_stays_zero() {
+        let m = replay(&context_log(6, 800));
+        if !ContextLr::ACTIVE {
+            assert_eq!(m.ctx.weights(), [0.0; context_lr::N]);
+            assert_eq!(m.ctx.state_hash(), ContextLr::default().state_hash());
+            assert!(!m.explain('k').unwrap_or_default().contains("Insgesamt"));
+        }
     }
 
     #[test]
