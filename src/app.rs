@@ -1,7 +1,7 @@
 use crate::claude;
 use crate::input::{self, Capture, KeyEvent};
 use crate::keymap::{Finger, Kind, Out, keymap};
-use crate::model::{self, Model, Obs, STAGES, Stage};
+use crate::model::{self, Model, Obs, STAGES, Stage, WeaknessModel};
 use crate::session::{Mark, Typing};
 use crate::storage::{self, DayRow, Store};
 use crate::stream::{ClaudeLedger, Step, Stream, Token};
@@ -129,6 +129,7 @@ impl App {
         for o in store.all_obs() {
             model.observe(&o);
         }
+        model.set_mode(WeaknessModel::from_setting(store.get("weakness_model").as_deref()));
         let stage = (store.get_f64("stage", 1.0) as usize).clamp(1, STAGES.len());
         let target_wpm = store.get_f64("target_wpm", 30.0);
         let goal_min = store.get_f64("goal_min", 10.0);
@@ -320,6 +321,18 @@ impl App {
     fn set_stage(&mut self, n: usize) {
         self.stage = n.clamp(1, STAGES.len());
         self.store.set("stage", self.stage);
+        self.regenerate_upcoming();
+    }
+
+    /// Switches the weakness model; the choice persists, the text not typed yet is regenerated.
+    fn set_weakness_model(&mut self, mode: WeaknessModel) {
+        self.model.set_mode(mode);
+        self.store.set("weakness_model", mode.as_setting());
+        self.regenerate_upcoming();
+    }
+
+    /// Drops all text not typed yet and generates it anew with the current state.
+    fn regenerate_upcoming(&mut self) {
         self.gen_.clear_queue();
         self.stream.clear_upcoming(&mut self.typing);
         // Everything not typed is gone, including a half-typed first word of a Claude sentence:
@@ -827,7 +840,7 @@ impl App {
             let fc = finger_color(key.finger);
             let mut fill = if heat {
                 match base_char {
-                    Some(c) if self.model.keys.get(&c).is_some_and(|s| s.total >= 10) => {
+                    Some(c) if self.model.key_seen(c) >= 10 => {
                         let w = (self.model.key_weakness(c, self.target_wpm) / 2.0).clamp(0.0, 1.0) as f32;
                         if w < 0.5 { mix(GOOD, Color32::from_rgb(0xF2, 0xD0, 0x4A), w * 2.0) } else { mix(Color32::from_rgb(0xF2, 0xD0, 0x4A), ERR, (w - 0.5) * 2.0) }
                     }
@@ -1050,12 +1063,11 @@ impl App {
             ui.columns(3, |cols| {
                 cols[0].strong("Schwächste Tasten");
                 for (c, wk) in self.model.weakest(&allowed, self.target_wpm, 10) {
-                    let s = &self.model.keys[&c];
                     cols[0].label(format!(
                         "„{}“  Fehler {:.0} %  ·  {:.0} WPM  ·  Schwäche {:.2}",
                         c,
-                        s.err_rate() * 100.0,
-                        s.wpm().unwrap_or(0.0),
+                        self.model.key_err_rate(c) * 100.0,
+                        self.model.key_wpm(c).unwrap_or(0.0),
                         wk
                     ));
                 }
@@ -1119,6 +1131,16 @@ impl App {
                 }
                 ui.label(egui::RichText::new(format!("zuletzt: {}", model::stage_label(self.stage - 1))).color(MUTED));
             });
+            ui.end_row();
+            ui.label("Schwächenmodell");
+            let mut mode = self.model.mode();
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut mode, WeaknessModel::V2, "neu (lernend)");
+                ui.selectable_value(&mut mode, WeaknessModel::Legacy, "alt");
+            });
+            if mode != self.model.mode() {
+                self.set_weakness_model(mode);
+            }
             ui.end_row();
             ui.label("Daten");
             ui.label(egui::RichText::new(self.store.path.display().to_string()).color(MUTED));

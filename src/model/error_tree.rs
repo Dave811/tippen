@@ -184,6 +184,43 @@ impl ErrorTree {
         self.combine(c, keymap().finger_for_char(c), prev, next)
     }
 
+    /// Decayed position counts of the pair `(a, b)`: as `(prev, key)` and as `(key, next)`.
+    pub fn pair_n(&self, a: char, b: char) -> (f64, f64) {
+        let n = |m: &BTreeMap<(char, char), Bb>| m.get(&(a, b)).map_or(0.0, |x| x.n);
+        (n(&self.prev_key), n(&self.key_next))
+    }
+
+    /// Every pair seen in either context map, in sorted order, with its decayed counts as
+    /// `(prev, key)` and as `(key, next)` (0 where the pair is missing). Read-only.
+    pub fn pairs(&self) -> impl Iterator<Item = ((char, char), f64, f64)> + '_ {
+        use std::cmp::Ordering;
+        let mut a = self.prev_key.iter().peekable();
+        let mut b = self.key_next.iter().peekable();
+        std::iter::from_fn(move || {
+            let ord = match (a.peek(), b.peek()) {
+                (None, None) => return None,
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (Some((ka, _)), Some((kb, _))) => ka.cmp(kb),
+            };
+            Some(match ord {
+                Ordering::Less => {
+                    let (k, x) = a.next()?;
+                    (*k, x.n, 0.0)
+                }
+                Ordering::Greater => {
+                    let (k, y) = b.next()?;
+                    (*k, 0.0, y.n)
+                }
+                Ordering::Equal => {
+                    let (k, x) = a.next()?;
+                    let (_, y) = b.next()?;
+                    (*k, x.n, y.n)
+                }
+            })
+        })
+    }
+
     /// Stable hash of all counts (FNV-1a 64 in `BTreeMap` order).
     pub fn state_hash(&self) -> u64 {
         let mut h = Fnv::default();
@@ -324,6 +361,18 @@ mod tests {
         // another key does not decay 'a'
         learn(&mut t, &feats('b', None, None), false);
         assert_eq!(t.keys[&'a'], Bb { n, e });
+    }
+
+    #[test]
+    fn pairs_merge_both_context_maps_in_order() {
+        let mut t = ErrorTree::default();
+        learn(&mut t, &feats('b', Some('a'), Some('c')), false); // (a,b) prev, (b,c) next
+        learn(&mut t, &feats('a', None, Some('b')), true); // (a,b) next
+        let got: Vec<_> = t.pairs().collect();
+        assert_eq!(got, vec![(('a', 'b'), 1.0, 1.0), (('b', 'c'), 0.0, 1.0)]);
+        assert_eq!(t.pair_n('a', 'b'), (1.0, 1.0));
+        assert_eq!(t.pair_n('b', 'c'), (0.0, 1.0));
+        assert_eq!(t.pair_n('c', 'a'), (0.0, 0.0));
     }
 
     #[test]
