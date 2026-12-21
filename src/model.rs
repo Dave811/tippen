@@ -348,7 +348,7 @@ impl Model {
                 .into_iter()
                 .filter(|((a, b), _)| allowed.contains(a) && allowed.contains(b))
                 .take(n)
-                .map(|((a, b), w)| (Some(a), b, None, w))
+                .map(|((a, b), w)| (Some(a), b, None, w.min(4.0)))
                 .collect(),
         }
     }

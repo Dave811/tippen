@@ -61,8 +61,9 @@ pub struct Stream {
 /// A mistyped word comes back only after this many further typed words (A-5: an immediate
 /// repetition failed 36 % of the time).
 pub const REPEAT_AFTER: usize = 30;
-/// At most this many delayed repetitions wait; the oldest gives way.
-const REPEAT_CAP: usize = 20;
+/// At most this many delayed repetitions wait; the oldest gives way. Equal to `REPEAT_AFTER`:
+/// at most one is scheduled per typed word, so a due-pending one is never dropped.
+const REPEAT_CAP: usize = REPEAT_AFTER;
 
 impl Stream {
     /// Prepend priority tokens (keeping their order) before the ones already waiting.
@@ -481,7 +482,7 @@ mod tests {
         }
         assert_eq!(st.priority_len(), 1, "x is already waiting in the priority queue");
         // cap and clear
-        for i in 0..30 {
+        for i in 0..REPEAT_CAP + 10 {
             st.schedule_repeat(format!("w{i}"), "W");
         }
         assert_eq!(st.delayed_len(), REPEAT_CAP);

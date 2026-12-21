@@ -401,6 +401,9 @@ impl TextGen {
                 if !pairs.is_empty() {
                     let (x, y) = pairs[self.rng.range(pairs.len())].clone();
                     let (x, y) = if self.rng.f() < 0.5 { (x, y) } else { (y, x) };
+                    let window = (n_words / 3).clamp(3, 40);
+                    self.remember(&x, window);
+                    self.remember(&y, window);
                     self.queue.push_back(x);
                     self.queue.push_back(y);
                     self.mode_hint = "Kontrastwörter";
@@ -425,6 +428,9 @@ impl TextGen {
         let edges = ctx.targets.edges();
         if !edges.is_empty() && self.rng.f() < 0.12 {
             if let Some((x, y)) = self.edge_pair(&edges, ctx) {
+                let window = (n_words / 3).clamp(3, 40);
+                self.remember(&x, window);
+                self.remember(&y, window);
                 self.queue.push_back(x);
                 self.queue.push_back(y);
                 self.mode_hint = "Wortgrenzen";
