@@ -7,6 +7,9 @@ mod eval;
 // Replay unit of the next model (AD-2); production use starts with the feature story (S2).
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod position;
+// Context features per position (S2); production use starts with the estimator stories.
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod features;
 
 use crate::keymap::{Finger, keymap};
 use std::collections::{HashMap, HashSet};
