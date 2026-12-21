@@ -120,10 +120,10 @@ impl FeatureState {
             self.after_error = false;
             self.recent_errors = 0.0;
         }
-        // A first-try error's latency is mostly correction time, which would make `tempo_z`
-        // collinear with `after_error`: it leaves tempo and the user median untouched.
         match p.latency_ms {
-            _ if p.first_try_error => {}
+            // A first-try error's latency is mostly correction time, which would make `tempo_z`
+            // collinear with `after_error`: it leaves tempo and the user median untouched.
+            Some(_) if p.first_try_error => {}
             Some(ms) => {
                 let x = log_lat(ms);
                 let bin = ((x - LAT_MIN_MS.ln()) / BIN_W).floor().clamp(0.0, (BINS - 1) as f64) as usize;
@@ -414,9 +414,20 @@ mod tests {
             assert_eq!((s.ewma, s.ln_median(), s.hist_n), before, "error latency {err_lat:?}");
             s.state_hash()
         };
-        // neither a slow correction nor a pause before the correct press changes the state
+        // a slow correction and a fast one leave the same state
         assert_eq!(run(Some(2000.0)), run(Some(90.0)));
-        assert_eq!(run(Some(2000.0)), run(None));
+    }
+
+    #[test]
+    fn pause_before_a_correction_still_resets_tempo() {
+        let mut s = FeatureState::default();
+        for _ in 0..10 {
+            step(&mut s, &[hit(1, 'a', Some(200.0))]);
+        }
+        let n = s.hist_n;
+        step(&mut s, &[row(1, 'a', false, false, None), row(1, 'a', true, false, None)]);
+        assert_eq!(s.ewma, None);
+        assert_eq!(s.hist_n, n);
     }
 
     #[test]

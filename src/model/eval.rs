@@ -180,6 +180,22 @@ mod tests {
     }
 
     #[test]
+    fn latency_eval_skips_errors_pauses_and_unknown_keys() {
+        let log = [
+            row(1, 'a', true, true, Some(200.0)), // legacy has no latency yet: not scored
+            row(1, 'a', true, true, Some(200.0)), // scored
+            row(1, 'a', false, false, None),      // first-try error: not scored
+            row(1, 'a', true, false, Some(900.0)),
+            row(1, 'a', true, true, None),        // pause: not scored
+            row(1, 'a', false, false, None),      // dangling miss, discarded on session change
+            row(2, 'a', true, true, Some(200.0)), // scored
+        ];
+        let r = latency_eval(&log);
+        assert_eq!(r.positions, 2);
+        assert!(r.legacy_mse < 1e-12, "{}", r.legacy_mse);
+    }
+
+    #[test]
     fn loso_scores_each_session_with_a_frozen_model_of_the_others() {
         let log = [
             row(1, 'a', true, true, Some(200.0)),
