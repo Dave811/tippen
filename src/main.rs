@@ -8,6 +8,7 @@ mod keymap;
 mod model;
 mod session;
 mod storage;
+mod stream;
 mod textgen;
 
 fn main() -> eframe::Result {

@@ -123,18 +123,23 @@ impl Typing {
         self.text.len() - self.pos
     }
 
-    /// Drop every word that starts `keep` or more characters after the cursor (words that are
-    /// already partly visible stay). Returns the new text length.
-    pub fn truncate_from(&mut self, keep: usize) -> usize {
+    /// Index (into `text`) of the first word that starts `keep` or more characters after the
+    /// cursor (words that are already partly visible end before it); `text.len()` if none.
+    pub fn word_boundary(&self, keep: usize) -> usize {
         let mut j = self.pos + keep;
         while j < self.text.len() && !(j == 0 || self.text[j - 1] == ' ') {
             j += 1;
         }
-        if j < self.text.len() {
-            self.text.truncate(j);
-            self.marks.truncate(j);
+        j.min(self.text.len())
+    }
+
+    /// Cut the text (and marks) at index `len`; never cuts at or before the cursor.
+    pub fn truncate_to(&mut self, len: usize) {
+        let len = len.max(self.pos + 1);
+        if len < self.text.len() {
+            self.text.truncate(len);
+            self.marks.truncate(len);
         }
-        self.text.len()
     }
 
     /// Forget typed history older than `keep` characters; returns how many were removed.
@@ -379,10 +384,14 @@ mod tests {
     fn truncate_upcoming_cuts_at_word_boundary() {
         let mut ty = Typing::new(1);
         ty.push_str("ab cdef gh ij ");
-        ty.truncate_from(5); // "cdef" starts at 3 (< 5) and stays, "gh" starts at 8 -> cut
+        let j = ty.word_boundary(5); // "cdef" starts at 3 (< 5) and stays, "gh" starts at 8 -> cut
+        assert_eq!(j, 8);
+        ty.truncate_to(j);
         assert_eq!(ty.text.iter().collect::<String>(), "ab cdef ");
-        ty.truncate_from(3); // word starting exactly at the limit is cut
+        let j = ty.word_boundary(3); // word starting exactly at the limit is cut
+        ty.truncate_to(j);
         assert_eq!(ty.text.iter().collect::<String>(), "ab ");
+        assert_eq!(ty.word_boundary(10), 3); // past the end: text length
     }
 
     #[test]

@@ -4,6 +4,7 @@ use crate::keymap::{Finger, Kind, Out, keymap};
 use crate::model::{self, Model, Obs, STAGES, Stage};
 use crate::session::{Mark, Typing};
 use crate::storage::{self, DayRow, Store};
+use crate::stream::{ClaudeLedger, Step, Stream, Token};
 use crate::textgen::{GenCtx, TextGen};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -80,12 +81,8 @@ pub struct App {
     sessions: Vec<(i64, i64, f64)>,
     /// animated stream position (in characters) for the sliding view
     scroll: f32,
-    /// tokens that must come next: introduction of a new key, repetitions after mistakes
-    priority: VecDeque<(String, &'static str)>,
-    /// tokens pushed into the stream: (absolute start index, text, hint, from priority queue)
-    pushed: Vec<(usize, String, &'static str, bool)>,
-    /// characters trimmed from the front of the stream so far (for absolute indices)
-    abs_offset: usize,
+    /// lookahead bookkeeping: priority tokens, pushed tokens, started sentence
+    stream: Stream,
     stream_hint: &'static str,
     caps: bool,
     layout_ok: bool,
@@ -105,7 +102,8 @@ pub struct App {
     claude_status: String,
     usage: Vec<storage::UsageRow>,
     claude_budget: f64,
-    tokens_since_claude: usize,
+    /// injected Claude sentences not typed yet, cadence in typed words
+    claude_ledger: ClaudeLedger,
     key_input: String,
     key_status: String,
 }
@@ -164,9 +162,7 @@ impl App {
             days,
             sessions,
             scroll: 0.0,
-            priority: VecDeque::new(),
-            pushed: Vec::new(),
-            abs_offset: 0,
+            stream: Stream::default(),
             stream_hint: "",
             caps: false,
             layout_ok: true,
@@ -185,7 +181,7 @@ impl App {
             claude_status: String::new(),
             usage,
             claude_budget,
-            tokens_since_claude: 0,
+            claude_ledger: ClaudeLedger::default(),
             key_input: String::new(),
             key_status: key_status(),
         };
@@ -220,76 +216,60 @@ impl App {
     }
 
     /// Next generated token, with the weights as of right now.
-    fn gen_token(&mut self) -> String {
-        // Roughly every 12 generated words a sentence from the Claude cache, if enabled.
-        if self.claude_enabled && self.gen_.queue_empty() && self.tokens_since_claude >= 12 {
+    fn gen_token(&mut self) -> Token {
+        // Every 12 typed words a sentence from the Claude cache, if enabled. It stays in the
+        // database until its first word is typed (see `ClaudeLedger`).
+        if self.claude_enabled && self.gen_.queue_empty() && self.claude_ledger.may_inject() {
             let (allowed, shift) = self.allowed();
             if let Some(i) = self.claude_pool.iter().position(|(_, t)| TextGen::adapt_sentence(t, &allowed, shift).is_some()) {
                 let (id, text) = self.claude_pool.remove(i);
                 let adapted = TextGen::adapt_sentence(&text, &allowed, shift).unwrap_or_default();
-                self.store.delete_sentence(id);
-                self.gen_.inject(&adapted, "Claude-Sätze");
-                self.tokens_since_claude = 0;
+                let sentence = self.gen_.inject(&adapted, "Claude-Sätze");
+                self.claude_ledger.injected(sentence, id, text);
             }
         }
-        self.tokens_since_claude += 1;
-        let t = self.with_ctx(|g, ctx| g.next_token(ctx));
-        self.stream_hint = self.gen_.mode_hint;
-        t
+        let text = self.with_ctx(|g, ctx| g.next_token(ctx));
+        let (sentence, more) = self.gen_.last_token();
+        Token { text, hint: self.gen_.mode_hint, sentence, more }
     }
 
     /// Sliding view: the band always extends past the right edge, so new words glide in
     /// instead of popping up. Text beyond the visible window is provisional (see `retarget`).
     fn ensure_lookahead(&mut self) {
-        let mut guard = 0;
-        while self.typing.upcoming() < VIEW_AHEAD + BUFFER_AHEAD && guard < 60 {
-            guard += 1;
-            let (tok, hint, prio) = match self.priority.pop_front() {
-                Some((t, hint)) => (t, hint, true),
-                None => {
+        loop {
+            match self.stream.step(&self.typing, VIEW_AHEAD + BUFFER_AHEAD) {
+                Step::Done => break,
+                Step::Priority(t) => self.stream.push(&mut self.typing, t, true),
+                Step::Generate => {
                     let t = self.gen_token();
-                    (t, self.gen_.mode_hint, false)
+                    self.stream.push(&mut self.typing, t, false);
                 }
-            };
-            if tok.is_empty() {
-                continue;
             }
-            self.pushed.push((self.abs_offset + self.typing.text.len(), tok.clone(), hint, prio));
-            self.typing.push_str(&tok);
-            self.typing.push_str(" ");
         }
-        let removed = self.typing.trim_history(60);
+        let removed = self.stream.trim(&mut self.typing, 60);
         self.scroll -= removed as f32;
-        self.abs_offset += removed;
-        let first_visible = self.abs_offset;
-        self.pushed.retain(|p| p.0 + p.1.chars().count() + 1 > first_visible);
         // status: what kind of text is at the cursor
-        let cur = self.abs_offset + self.typing.pos;
-        if let Some(p) = self.pushed.iter().rev().find(|p| p.0 <= cur) {
-            self.stream_hint = p.2;
+        if let Some(h) = self.stream.hint_at(&self.typing) {
+            self.stream_hint = h;
         }
     }
 
-    /// Regenerate everything that is not visible yet with the current weights. Priority tokens
-    /// (new-key introduction, repetitions) that were cut go back into the queue.
+    /// Regenerate everything that is not visible yet with the current weights, except the rest
+    /// of a sentence that has already started. Priority tokens (new-key introduction,
+    /// repetitions) that were cut go back into the queue.
     fn retarget(&mut self) {
-        let len = self.typing.truncate_from(VIEW_AHEAD);
-        let end = self.abs_offset + len;
-        let mut back: Vec<(String, &'static str)> = Vec::new();
-        self.pushed.retain(|p| {
-            if p.0 >= end {
-                if p.3 {
-                    back.push((p.1.clone(), p.2));
-                }
-                false
-            } else {
-                true
-            }
-        });
-        for t in back.into_iter().rev() {
-            self.priority.push_front(t);
+        let keep = self.stream.retarget(&mut self.typing, VIEW_AHEAD);
+        self.gen_.drop_words(keep);
+        self.release_claude();
+    }
+
+    /// Claude sentences that fell out of the stream unread go back to the front of the pool.
+    fn release_claude(&mut self) {
+        let (stream, gen_) = (&self.stream, &self.gen_);
+        let back = self.claude_ledger.release(|s| stream.contains_sentence(s) || gen_.queue_sentence() == Some(s));
+        for p in back.into_iter().rev() {
+            self.claude_pool.insert(0, p);
         }
-        self.gen_.drop_words();
     }
 
     fn try_unlock(&mut self) {
@@ -323,7 +303,8 @@ impl App {
             Stage::Shift => "Großbuchstaben: Shift immer mit der anderen Hand drücken".into(),
         };
         self.banner = Some((format!("Neu freigeschaltet: {label}   —   {detail}"), Instant::now()));
-        // Introduction drills come right after the text that is already visible.
+        // Introduction drills come right after the visible text (or after the rest of a
+        // sentence that has already started).
         let mut toks = Vec::new();
         if let Stage::Chars(s) = &STAGES[self.stage - 1] {
             for c in s.chars().filter(|c| *c != ' ') {
@@ -331,9 +312,8 @@ impl App {
                 toks.extend(line.split_whitespace().map(|t| (t.to_string(), "Neue Taste")));
             }
         }
-        self.gen_.clear_queue();
         self.retarget();
-        self.priority = toks.into_iter().chain(self.priority.drain(..)).collect();
+        self.stream.push_priority_front(toks);
         self.ensure_lookahead();
     }
 
@@ -341,10 +321,12 @@ impl App {
         self.stage = n.clamp(1, STAGES.len());
         self.store.set("stage", self.stage);
         self.gen_.clear_queue();
-        self.priority.clear();
-        self.typing.clear_upcoming();
-        let end = self.abs_offset + self.typing.text.len();
-        self.pushed.retain(|p| p.0 < end);
+        self.stream.clear_upcoming(&mut self.typing);
+        // Everything not typed is gone, including a half-typed first word of a Claude sentence:
+        // all unread Claude sentences go back to the pool.
+        for p in self.claude_ledger.release(|_| false).into_iter().rev() {
+            self.claude_pool.insert(0, p);
+        }
         self.ensure_lookahead();
     }
 
@@ -426,13 +408,17 @@ impl App {
             self.retarget();
         }
         if let Some(w) = f.word_done {
+            // A typed word counts for the Claude cadence; the first word of a Claude sentence
+            // uses it up (only now is it removed from the database).
+            let sentence = self.stream.sentence_before_cursor(&self.typing);
+            if let Some(id) = self.claude_ledger.word_typed(sentence) {
+                self.store.delete_sentence(id);
+            }
             self.retarget();
-            if !w.errors.is_empty() && self.priority.len() < 6 {
+            if !w.errors.is_empty() && self.stream.priority_len() < 6 {
                 // Targeted repetition: the word again + words with the same letter pair.
                 let rep = self.with_ctx(|g, ctx| g.repair_words(ctx, &w.word, &w.errors));
-                for t in rep.into_iter().rev() {
-                    self.priority.push_front((t, "Wiederholung"));
-                }
+                self.stream.push_priority_front(rep.into_iter().map(|t| (t, "Wiederholung")).collect());
             }
             self.flush();
             self.try_unlock();
