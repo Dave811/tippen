@@ -20,6 +20,8 @@ const MIN_WORD: f64 = 10.0;
 const MIN_ERRORS: f64 = 0.5;
 /// pair context needs this decayed count
 const MIN_PAIR: f64 = 8.0;
+/// below this decayed position count a missing pattern means too little data, not a spread
+const MIN_SPREAD: f64 = 30.0;
 
 /// Decayed counts: `n` positions, `e` first-try errors.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -147,7 +149,9 @@ impl Explainer {
         if !next.is_empty() {
             clauses.push(format!("vor {}", chars(&next)));
         }
-        Some(if clauses.is_empty() {
+        Some(if clauses.is_empty() && k.start.n + k.inner.n < MIN_SPREAD {
+            format!("„{c}“: noch kein klares Muster – zu wenige Übungen.")
+        } else if clauses.is_empty() {
             format!("„{c}“: kein klares Muster – die Fehler verteilen sich über alle Kontexte.")
         } else {
             format!("„{c}“: Fehler vor allem {}.", clauses.join(", "))
@@ -289,6 +293,20 @@ mod tests {
             ex.explain('a', &tree).as_deref(),
             Some("„a“: kein klares Muster – die Fehler verteilen sich über alle Kontexte.")
         );
+    }
+
+    #[test]
+    fn few_positions_say_too_little_data() {
+        // 5 positions, one error: no clause can qualify, and no spread can be claimed
+        let mut log = vec![
+            Obs { t_ms: 200.0, ..row(1, 'a', false, false, None) },
+            Obs { t_ms: 400.0, ..row(1, 'a', true, false, Some(400.0)) },
+        ];
+        for i in 0..4 {
+            log.push(Obs { t_ms: 600.0 + 200.0 * i as f64, ..row(1, 'a', true, true, Some(200.0)) });
+        }
+        let (ex, tree) = replay(&log);
+        assert_eq!(ex.explain('a', &tree).as_deref(), Some("„a“: noch kein klares Muster – zu wenige Übungen."));
     }
 
     #[test]
