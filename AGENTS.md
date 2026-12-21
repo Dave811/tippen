@@ -15,7 +15,7 @@ Adaptive touch-typing trainer for German QWERTZ: no lessons, the user just types
 
 ## Where things are
 
-- Keystroke path: `src/input.rs` (Raw Input thread) → `src/session.rs` → `src/model.rs` (weakness stats, unlock stages) → `src/textgen.rs` (draws on `src/corpus.rs`); persistence `src/storage.rs`; all UI in `src/app.rs`.
+- Keystroke path: `src/input.rs` (Raw Input thread) → `src/session.rs` → `src/model.rs` (facade, `weakness_model` switch legacy/v2, unlock gate, stages) with `src/model/` (`position`, `features`, `error_tree`, `latency`, `v2`, `context_lr` (gated off), `explain`, test-only `eval` harness) → `src/textgen.rs` (context `Targets`, draws on `src/corpus.rs`) and `src/stream.rs` (preview, Claude sentence ledger); persistence `src/storage.rs`; all UI in `src/app.rs`.
 - Before adding or upgrading a crate in `Cargo.toml`, read the stack research for rationale and rejected alternatives: `git show ed50b7c:.planning/research/STACK.md`. It describes an older three-crate design; where it disagrees with this block, this block wins.
 
 ## Running and verifying
