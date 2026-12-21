@@ -10,6 +10,9 @@ pub mod position;
 // Context features per position (S2); production use starts with the estimator stories.
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod features;
+// Word-internal key latency (S4); production use starts with the facade switch (S5).
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod latency;
 
 use crate::keymap::{Finger, keymap};
 use std::collections::{HashMap, HashSet};

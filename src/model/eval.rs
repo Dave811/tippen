@@ -2,6 +2,8 @@
 //! first-try errors per position, as log-loss in nats. Test-only; prints aggregate numbers only,
 //! never characters or per-key values (INV-4).
 
+use super::features::FeatureState;
+use super::latency::LatencyModel;
 use super::position::{Position, PositionSplitter};
 use super::{Model, Obs, Stat};
 use std::collections::BTreeSet;
@@ -77,6 +79,52 @@ pub fn loso_legacy(obs: &[Obs]) -> Loso {
     r
 }
 
+/// Prequential latency result: log-space squared error of legacy per-key EWMA vs `LatencyModel`.
+#[derive(Debug, Default, PartialEq)]
+pub struct LatReport {
+    pub positions: usize,
+    pub legacy_mse: f64,
+    pub v2_mse: f64,
+    pub word_start_factor: f64,
+}
+
+/// One replay with legacy `Model` and `LatencyModel` side by side. Scores learnable positions
+/// (latency, no first-try error) whose key already has a legacy latency; both predictions are
+/// made before either model learns the position.
+pub fn latency_eval(obs: &[Obs]) -> LatReport {
+    let mut legacy = Model::default();
+    let mut lat = LatencyModel::default();
+    let mut feats = FeatureState::default();
+    let mut split = PositionSplitter::default();
+    let (mut n, mut se_legacy, mut se_v2) = (0usize, 0.0f64, 0.0f64);
+    // same pending/dangling handling as `prequential_legacy`
+    let mut pending: Vec<&Obs> = Vec::new();
+    for o in obs {
+        if pending.first().is_some_and(|p| p.session_id != o.session_id) {
+            pending.drain(..).for_each(|p| legacy.observe(p));
+        }
+        pending.push(o);
+        if let Some(pos) = split.push(o) {
+            let f = feats.features(&pos.rows[0]);
+            if let (Some(ms), Some(k)) = (pos.latency_ms, legacy.keys.get(&pos.key))
+                && LatencyModel::learnable(&pos)
+                && k.lat_n > 0
+            {
+                let y = (ms as f64).max(20.0).ln();
+                se_legacy += (y - k.log_lat).powi(2);
+                se_v2 += (y - lat.predict_ln(&f)).powi(2);
+                n += 1;
+            }
+            lat.observe(&f, &pos);
+            feats.update(&pos);
+            pos.rows.iter().for_each(|row| legacy.observe(row));
+            pending.clear();
+        }
+    }
+    let d = n.max(1) as f64;
+    LatReport { positions: n, legacy_mse: se_legacy / d, v2_mse: se_v2 / d, word_start_factor: lat.word_start_factor() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::features::{Fnv, features_hash, replay_features};
@@ -119,6 +167,32 @@ mod tests {
         assert_eq!((r.positions, r.errors), (1, 0));
         // after one miss: (1 + 0.05) / (0 + 1 + 1) = 0.525
         assert!(close(r.nats, -(1.0 - 0.525f64).ln()), "{}", r.nats);
+    }
+
+    #[test]
+    fn latency_gate_on_synthetic_word_start_pauses() {
+        let log = super::super::latency::tests::typist_log(3, 2000, 200.0);
+        let r = latency_eval(&log);
+        assert!(r.positions > 5000, "{}", r.positions);
+        assert!(r.v2_mse < r.legacy_mse, "v2 {} legacy {}", r.v2_mse, r.legacy_mse);
+        assert!((1.4..=1.75).contains(&r.word_start_factor), "{}", r.word_start_factor);
+        assert_eq!(latency_eval(&[]), LatReport { word_start_factor: 1.0, ..LatReport::default() });
+    }
+
+    #[test]
+    fn latency_eval_skips_errors_pauses_and_unknown_keys() {
+        let log = [
+            row(1, 'a', true, true, Some(200.0)), // legacy has no latency yet: not scored
+            row(1, 'a', true, true, Some(200.0)), // scored
+            row(1, 'a', false, false, None),      // first-try error: not scored
+            row(1, 'a', true, false, Some(900.0)),
+            row(1, 'a', true, true, None),        // pause: not scored
+            row(1, 'a', false, false, None),      // dangling miss, discarded on session change
+            row(2, 'a', true, true, Some(200.0)), // scored
+        ];
+        let r = latency_eval(&log);
+        assert_eq!(r.positions, 2);
+        assert!(r.legacy_mse < 1e-12, "{}", r.legacy_mse);
     }
 
     #[test]
@@ -206,5 +280,11 @@ mod tests {
         assert_eq!(a, b, "feature replays differ");
         assert_eq!(a.2, pre.positions, "feature replay split the log differently");
         println!("features: {} positions, {} word-start, deterministic", a.2, a.3);
+        let lat = latency_eval(&obs);
+        println!(
+            "latency (log-ms MSE): legacy {:.4}, v2 {:.4} over {} positions; word-start factor {:.3}",
+            lat.legacy_mse, lat.v2_mse, lat.positions, lat.word_start_factor
+        );
+        assert!(lat.v2_mse < lat.legacy_mse, "latency model does not beat the legacy EWMA");
     }
 }
