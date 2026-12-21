@@ -80,8 +80,12 @@ pub struct TextGen {
     rng: Rng,
     recent: VecDeque<String>,
     queue: VecDeque<String>,
-    /// queue holds the rest of a sentence (keep it); otherwise leftovers are regenerated
-    queue_is_sentence: bool,
+    /// id of the sentence the queue holds (its rest is kept on retarget); None = word material
+    queue_sentence: Option<u64>,
+    /// counter for sentence ids (one per sentence fill / `inject`)
+    next_sentence_id: u64,
+    /// sentence id of the token `next_token` returned last, and whether more of it is queued
+    last_token: (Option<u64>, bool),
     cache_key: Option<(usize, bool)>,
     cand_words: Vec<String>,
     cand_sent: Vec<String>,
@@ -122,7 +126,9 @@ impl TextGen {
             rng: Rng::new(seed),
             recent: VecDeque::new(),
             queue: VecDeque::new(),
-            queue_is_sentence: false,
+            queue_sentence: None,
+            next_sentence_id: 1,
+            last_token: (None, false),
             cache_key: None,
             cand_words: Vec::new(),
             cand_sent: Vec::new(),
@@ -134,17 +140,37 @@ impl TextGen {
         self.queue.is_empty()
     }
 
-    /// Queue an externally generated (already validated) sentence.
-    pub fn inject(&mut self, sentence: &str, hint: &'static str) {
+    fn new_sentence_id(&mut self) -> u64 {
+        let id = self.next_sentence_id;
+        self.next_sentence_id += 1;
+        id
+    }
+
+    /// Queue an externally generated (already validated) sentence; returns its sentence id.
+    pub fn inject(&mut self, sentence: &str, hint: &'static str) -> u64 {
         for t in sentence.split_whitespace() {
             self.queue.push_back(t.to_string());
         }
         self.mode_hint = hint;
-        self.queue_is_sentence = true;
+        let id = self.new_sentence_id();
+        self.queue_sentence = Some(id);
+        id
     }
 
     pub fn clear_queue(&mut self) {
         self.queue.clear();
+        self.queue_sentence = None;
+    }
+
+    /// Sentence id of the queued material (None = words / nothing queued).
+    pub fn queue_sentence(&self) -> Option<u64> {
+        if self.queue.is_empty() { None } else { self.queue_sentence }
+    }
+
+    /// Sentence id of the token `next_token` returned last (None = not part of a sentence) and
+    /// whether more tokens of that sentence are still queued.
+    pub fn last_token(&self) -> (Option<u64>, bool) {
+        self.last_token
     }
 
     fn fits(s: &str, ctx: &GenCtx) -> bool {
@@ -289,7 +315,7 @@ impl TextGen {
                     self.queue.push_back(format!("{b}{a}{b}"));
                 }
                 self.mode_hint = "Verwechslungen";
-                self.queue_is_sentence = false;
+                self.queue_sentence = None;
                 return;
             }
         }
@@ -303,12 +329,12 @@ impl TextGen {
                         self.queue.push_back(t.to_string());
                     }
                     self.mode_hint = "Sätze";
-                    self.queue_is_sentence = true;
+                    self.queue_sentence = Some(self.new_sentence_id());
                     return;
                 }
             }
         }
-        self.queue_is_sentence = false;
+        self.queue_sentence = None;
         let pseudo_share = if n_words < 15 { 0.75 } else if n_words < 60 { 0.35 } else { 0.15 };
         // Only two words at a time, so the weights are fresh for almost every word.
         for _ in 0..2 {
@@ -346,18 +372,22 @@ impl TextGen {
             }
             if let Some(t) = self.queue.pop_front() {
                 if !t.is_empty() {
+                    let more = self.queue_sentence.is_some() && !self.queue.is_empty();
+                    self.last_token = (self.queue_sentence, more);
                     return t;
                 }
             }
         }
+        self.last_token = (None, false);
         ctx.allowed.iter().find(|c| c.is_alphabetic()).map(|c| c.to_string()).unwrap_or_default()
     }
 
-    /// Forget queued word material (not a sentence in progress) so the next word is chosen with
-    /// the very latest weights - called right after a mistake.
-    pub fn drop_words(&mut self) {
-        if !self.queue_is_sentence {
-            self.queue.clear();
+    /// Forget queued material so the next token is chosen with the very latest weights (called
+    /// on every retarget) - unless the queue holds the rest of sentence `keep`, which has
+    /// already started in the stream and must stay complete.
+    pub fn drop_words(&mut self, keep: Option<u64>) {
+        if keep.is_none() || self.queue_sentence != keep {
+            self.clear_queue();
         }
     }
 
@@ -407,7 +437,7 @@ impl TextGen {
     pub fn line(&mut self, ctx: &GenCtx, width: usize) -> String {
         // Word/letter material is regenerated per line with the current weights; only a
         // sentence that did not fit is continued.
-        if !self.queue_is_sentence {
+        if self.queue_sentence.is_none() {
             self.queue.clear();
         }
         let mut line = String::new();
@@ -476,6 +506,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn drop_words_keeps_only_the_started_sentence() {
+        let (allowed, shift) = allowed_chars(8);
+        let kw = HashMap::new();
+        let bw = HashMap::new();
+        let ctx = GenCtx { allowed: &allowed, shift, key_w: &kw, bigram_w: &bw, confusions: &[], focus: None };
+        let mut g = TextGen::new(5);
+        let id = g.inject("das fass da", "test");
+        assert_eq!(g.next_token(&ctx), "das");
+        assert_eq!(g.last_token(), (Some(id), true));
+        // the started sentence stays queued
+        g.drop_words(Some(id));
+        assert_eq!(g.queue_sentence(), Some(id));
+        assert_eq!(g.next_token(&ctx), "fass");
+        // a different sentence (or none) to keep: the rest is dropped
+        g.drop_words(Some(id + 1));
+        assert!(g.queue_empty());
+        let id2 = g.inject("das fass da", "test");
+        assert_ne!(id, id2);
+        g.drop_words(None);
+        assert!(g.queue_empty() && g.queue_sentence().is_none());
+        // last token of a sentence: nothing more queued
+        let id3 = g.inject("da", "test");
+        assert_eq!(g.next_token(&ctx), "da");
+        assert_eq!(g.last_token(), (Some(id3), false));
     }
 
     #[test]
