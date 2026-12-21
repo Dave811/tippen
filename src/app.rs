@@ -200,18 +200,12 @@ impl App {
         let key_w: HashMap<char, f64> = allowed.iter().map(|&c| (c, self.model.key_weakness(c, self.target_wpm))).collect();
         let bigram_w: HashMap<(char, char), f64> = self.model.top_bigrams(40).into_iter().collect();
         let confusions: Vec<(char, char)> = self.model.top_confusions(6).into_iter().map(|x| x.0).collect();
-        // Focus on the newest characters until they are mastered.
-        let mut focus = None;
-        if self.stage > 1 {
-            for st in STAGES.iter().take(self.stage).rev().take(3) {
-                if let Stage::Chars(s) = st {
-                    if let Some(c) = s.chars().find(|c| *c != ' ' && model::char_ready(&self.model, *c, self.target_wpm).is_err()) {
-                        focus = Some(c);
-                        break;
-                    }
-                }
-            }
-        }
+        // Focus on the key that blocks the next stage, so the blocker is the one drilled.
+        let focus = if self.stage > 1 {
+            model::readiness(&self.model, self.stage, self.target_wpm).blocker.map(|(c, _)| c)
+        } else {
+            None
+        };
         let ctx = GenCtx { allowed: &allowed, shift, key_w: &key_w, bigram_w: &bigram_w, confusions: &confusions, focus };
         f(&mut self.gen_, &ctx)
     }
@@ -1097,8 +1091,9 @@ impl App {
             ui.add_space(10.0);
             ui.strong("Freischaltung");
             ui.label(format!(
-                "Eine neue Taste kommt hinzu, wenn jedes bisherige Zeichen mindestens {} Anschläge hat, höchstens 8 % Fehler bei den letzten 100 Malen und mindestens {:.0} WPM (70 % des Ziels).",
+                "Eine neue Taste kommt hinzu, wenn jedes bisherige Zeichen mindestens {} Anschläge hat, die obere Schranke seiner Fehlerquote über etwa die letzten 100 Male höchstens 8 % beträgt und es {}mindestens {:.0} WPM (70 % des Ziels) erreicht.",
                 model::min_samples('a'),
+                if self.model.mode() == WeaknessModel::V2 { "innerhalb von Wörtern " } else { "" },
                 self.target_wpm * 0.7
             ));
             let rd = model::readiness(&self.model, self.stage, self.target_wpm);

@@ -108,27 +108,53 @@ impl Stat {
     }
 }
 
-/// How many of a key's most recent character positions the unlock check looks at.
-const RECENT_WINDOW: u32 = 100;
+/// Per completed position of a key, old gate counts keep this share (about the last 100
+/// positions). Slower than the `ErrorTree` decay on purpose (AD-8).
+const GATE_DECAY: f64 = 0.99;
+/// z of the one-sided 80 % Wilson upper bound the unlock gate checks (AD-8).
+const GATE_Z: f64 = 0.84;
+/// Highest allowed upper bound of a key's first-try error rate for an unlock.
+const GATE_MAX_ERR: f64 = 0.08;
 
-/// First-try outcomes of a key's last `RECENT_WINDOW` character positions (bit set = miss).
-/// Unlike the decayed `Stat` rate this cannot be pushed down by a lucky clean streak.
+/// Slow decayed first-try counts of one key, only for the unlock gate (AD-8). Rebuilt by the
+/// replay like everything else (INV-2); unlike the legacy `Stat` rate a lucky clean streak
+/// cannot push it down faster than the decay.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Recent {
-    bits: u128,
-    n: u32,
+pub struct Gate {
+    /// decayed first-try misses
+    pub e: f64,
+    /// decayed completed positions (n_eff)
+    pub n: f64,
+    /// completed positions, undecayed
+    pub positions: u64,
 }
 
-impl Recent {
+impl Gate {
     fn push(&mut self, miss: bool) {
-        let mask = (1u128 << RECENT_WINDOW) - 1;
-        self.bits = ((self.bits << 1) | miss as u128) & mask;
-        self.n = (self.n + 1).min(RECENT_WINDOW);
+        self.n = GATE_DECAY * self.n + 1.0;
+        self.e = GATE_DECAY * self.e + if miss { 1.0 } else { 0.0 };
+        self.positions += 1;
     }
-    /// Share of positions in the window that needed a correction (0 when empty).
+    /// Decayed first-try error rate (0 when empty).
     pub fn err_rate(&self) -> f64 {
-        if self.n == 0 { 0.0 } else { self.bits.count_ones() as f64 / self.n as f64 }
+        if self.n > 0.0 { self.e / self.n } else { 0.0 }
     }
+    /// One-sided 80 % Wilson upper bound of the error rate.
+    pub fn upper(&self) -> f64 {
+        wilson_upper(self.e, self.n)
+    }
+}
+
+/// One-sided Wilson upper bound (z = `GATE_Z`) of the rate `e / n`; 1.0 without data.
+pub fn wilson_upper(e: f64, n: f64) -> f64 {
+    if n <= 0.0 {
+        return 1.0;
+    }
+    let p = (e / n).clamp(0.0, 1.0);
+    let z2 = GATE_Z * GATE_Z;
+    let centre = p + z2 / (2.0 * n);
+    let spread = GATE_Z * (p * (1.0 - p) / n + z2 / (4.0 * n * n)).sqrt();
+    ((centre + spread) / (1.0 + z2 / n)).min(1.0)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -219,8 +245,8 @@ pub struct Model {
     pub trigrams: HashMap<(char, char, char), Stat>,
     pub confusions: HashMap<(char, char), f64>,
     pub classes: HashMap<ErrClass, u64>,
-    /// Per key: first-try outcome of each recent completed position (gates stage unlocks).
-    pub recent: HashMap<char, Recent>,
+    /// Per key: slow decayed first-try counts of completed positions (gates stage unlocks).
+    pub gate: HashMap<char, Gate>,
     pub total: u64,
     /// the self-learning model, fed with every row next to the legacy counters
     v2: V2,
@@ -263,7 +289,7 @@ impl Model {
             return;
         }
         // The correct press completes the position; any wrong press before it makes it a miss.
-        self.recent.entry(c).or_default().push(!o.first_try);
+        self.gate.entry(c).or_default().push(!o.first_try);
         if o.first_try {
             self.keys.entry(c).or_default().hit();
             if let Some(p) = o.prev {
@@ -559,18 +585,23 @@ pub fn min_samples(c: char) -> u64 {
 }
 
 pub fn char_ready(model: &Model, c: char, target: f64) -> Result<(), String> {
-    let s = model.keys.get(&c).cloned().unwrap_or_default();
+    let g = model.gate.get(&c).copied().unwrap_or_default();
     let need = min_samples(c);
-    if s.total < need {
-        return Err(format!("{}/{} Anschläge", s.total, need));
+    if g.n < need as f64 {
+        return Err(format!("{:.0}/{} Anschläge", g.n.floor(), need));
     }
-    // Errors over the last positions, not the streak-boosted decayed rate (bug 2).
-    let e = model.recent.get(&c).map_or(0.0, Recent::err_rate);
-    if e > 0.08 {
-        return Err(format!("Fehler {:.0} % der letzten {} (max. 8 %)", e * 100.0, RECENT_WINDOW));
+    // Upper bound of the slow decayed rate, so a lucky clean run cannot open the gate (AD-8).
+    let b = g.upper();
+    if b > GATE_MAX_ERR {
+        return Err(format!(
+            "Fehler bis {:.0} % (gemessen {:.0} %, max. {:.0} %)",
+            b * 100.0,
+            g.err_rate() * 100.0,
+            GATE_MAX_ERR * 100.0
+        ));
     }
     let need_wpm = target * 0.7;
-    match s.wpm() {
+    match model.key_wpm(c) {
         Some(w) if w >= need_wpm => Ok(()),
         Some(w) => Err(format!("Tempo {:.0} von {:.0} WPM", w, need_wpm)),
         None => Err("noch kein Tempo gemessen".into()),
@@ -589,7 +620,8 @@ pub fn readiness(model: &Model, n_stages: usize, target: f64) -> Readiness {
     }
     for c in chars {
         if let Err(msg) = char_ready(model, c, target) {
-            let w = model.key_weakness(c, target) + if model.keys.get(&c).is_none_or(|s| s.total < min_samples(c)) { 5.0 } else { 0.0 };
+            let under = model.gate.get(&c).is_none_or(|g| g.n < min_samples(c) as f64);
+            let w = model.key_weakness(c, target) + if under { 5.0 } else { 0.0 };
             if worst.as_ref().is_none_or(|(_, _, ww)| w > *ww) {
                 worst = Some((c, msg, w));
             }
@@ -1015,6 +1047,152 @@ mod tests {
         }
         let r = char_ready(&m, 'u', 0.0);
         assert!(r.as_ref().is_err_and(|msg| msg.starts_with("Fehler")), "{r:?}");
+    }
+
+    /// Feeds `n` completed positions of `c`; each is a first-try miss with probability `p_miss`
+    /// (seeded iid). Calls `check` after every position with its index.
+    fn iid_positions(m: &mut Model, c: char, n: usize, p_miss: f64, seed: u64, mut check: impl FnMut(&Model, usize)) {
+        let mut rng = crate::textgen::Rng::new(seed);
+        for i in 0..n {
+            if rng.f() < p_miss {
+                m.observe(&obs(c, false, '#', 0.0));
+                let mut fix = obs(c, true, c, 250.0);
+                fix.first_try = false;
+                m.observe(&fix);
+            } else {
+                m.observe(&obs(c, true, c, 250.0));
+            }
+            check(m, i);
+        }
+    }
+
+    #[test]
+    fn wilson_bound_values() {
+        let b = wilson_upper(12.0, 100.0);
+        assert!((b - 0.150).abs() <= 0.005, "{b}");
+        let b = wilson_upper(0.03 * 50.0, 50.0);
+        assert!((b - 0.058).abs() <= 0.005, "{b}");
+        assert_eq!(wilson_upper(0.0, 0.0), 1.0);
+        assert_eq!(Gate::default().upper(), 1.0);
+    }
+
+    /// INV-2 / AD-8: iid misses at 12 % never pass the gate once n_eff is large, although the
+    /// decayed rate itself sometimes dips to 8 % or below. The bound is a probability, not a
+    /// guarantee: over many seeds a 12 % key still passes at ~0.2 % of its positions (the bug-2
+    /// window rule: ~15 %), so the strict run uses one fixed seed and the rate is checked apart.
+    #[test]
+    fn u_at_12_percent_blocks() {
+        for mode in MODES {
+            let mut m = model_in(mode);
+            let mut low_rate = 0;
+            iid_positions(&mut m, 'u', 2000, 0.12, 0x5eed_0007, |m, i| {
+                if i >= 150 {
+                    let r = char_ready(m, 'u', 0.0);
+                    assert!(r.as_ref().is_err_and(|msg| msg.starts_with("Fehler")), "position {i}: {r:?}");
+                    low_rate += (m.gate[&'u'].err_rate() <= 0.08) as usize;
+                }
+            });
+            assert_eq!(m.gate[&'u'].positions, 2000);
+            assert!(low_rate > 0, "the decayed rate must dip to 8 % somewhere for the test to mean anything");
+        }
+        // across seeds: positions after the first 150 at which a 12 % key passes the error part
+        let (mut passed, mut checked) = (0, 0);
+        for seed in 1..=20 {
+            let mut m = Model::default();
+            iid_positions(&mut m, 'u', 2000, 0.12, seed, |m, i| {
+                if i >= 150 {
+                    checked += 1;
+                    passed += (m.gate[&'u'].upper() <= GATE_MAX_ERR) as usize;
+                }
+            });
+        }
+        assert!(passed * 100 < checked, "12 % key passed at {passed} of {checked} positions");
+    }
+
+    #[test]
+    fn gate_opens_at_3_percent() {
+        for mode in MODES {
+            let mut m = model_in(mode);
+            iid_positions(&mut m, 'a', 300, 0.03, 0x5eed_0003, |_, _| {});
+            assert_eq!(char_ready(&m, 'a', 0.0), Ok(()));
+        }
+    }
+
+    #[test]
+    fn gate_needs_samples() {
+        for mode in MODES {
+            let mut m = model_in(mode);
+            iid_positions(&mut m, 'a', 10, 0.0, 1, |_, _| {});
+            let r = char_ready(&m, 'a', 0.0);
+            assert!(r.as_ref().is_err_and(|msg| msg.contains("Anschläge")), "{r:?}");
+            assert!(char_ready(&model_in(mode), 'a', 0.0).is_err_and(|msg| msg.contains("Anschläge")));
+        }
+    }
+
+    /// The gate counts are fed in both modes; only the speed part follows the facade.
+    #[test]
+    fn gate_error_part_ignores_mode() {
+        let mut bad = Model::default();
+        iid_positions(&mut bad, 'u', 400, 0.12, 0x5eed_0012, |_, _| {});
+        let v2 = char_ready(&bad, 'u', 0.0);
+        assert!(v2.as_ref().is_err_and(|msg| msg.starts_with("Fehler")), "{v2:?}");
+        bad.set_mode(WeaknessModel::Legacy);
+        assert_eq!(char_ready(&bad, 'u', 0.0), v2);
+
+        let mut good = Model::default();
+        iid_positions(&mut good, 'a', 300, 0.0, 1, |_, _| {});
+        let target = 100.0;
+        for mode in MODES {
+            good.set_mode(mode);
+            let w = good.key_wpm('a').expect("speed measured");
+            assert_eq!(char_ready(&good, 'a', target), Err(format!("Tempo {:.0} von {:.0} WPM", w, target * 0.7)));
+            assert_eq!(char_ready(&good, 'a', 0.0), Ok(()));
+        }
+        assert_eq!(good.key_wpm('a'), good.keys[&'a'].wpm(), "legacy speed is the legacy `Stat::wpm`");
+    }
+
+    /// Beyond-criteria check on real data: `TIPPEN_EVAL_DB=<copy> cargo test gate_on_real_db
+    /// -- --ignored --nocapture`. Counts how many completed positions of the probe key pass the
+    /// error part under the old window rule (bug 2: last 100 positions, <= 8 %) and under the
+    /// new bound. Prints counts only (INV-4).
+    #[test]
+    #[ignore]
+    fn gate_on_real_db() {
+        let Some(path) = std::env::var_os("TIPPEN_EVAL_DB") else {
+            println!("gate_on_real_db: TIPPEN_EVAL_DB not set, skipped");
+            return;
+        };
+        let store = crate::storage::Store::open_read_only(std::path::Path::new(&path))
+            .unwrap_or_else(|e| panic!("TIPPEN_EVAL_DB: cannot open read-only: {:?}", e.sqlite_error_code()));
+        let probe = 'u';
+        let mut m = Model::default();
+        let mut window: std::collections::VecDeque<bool> = std::collections::VecDeque::new();
+        let (mut positions, mut old_pass, mut new_pass, mut both_sampled) = (0u64, 0u64, 0u64, 0u64);
+        for o in store.all_obs() {
+            m.observe(&o);
+            if o.expected != probe || !o.correct {
+                continue;
+            }
+            positions += 1;
+            window.push_back(!o.first_try);
+            if window.len() > 100 {
+                window.pop_front();
+            }
+            let total = m.keys.get(&probe).map_or(0, |s| s.total);
+            let g = m.gate[&probe];
+            if total < min_samples(probe) || g.n < min_samples(probe) as f64 {
+                continue;
+            }
+            both_sampled += 1;
+            let old_rate = window.iter().filter(|x| **x).count() as f64 / window.len() as f64;
+            old_pass += (old_rate <= 0.08) as u64;
+            new_pass += (g.upper() <= GATE_MAX_ERR) as u64;
+        }
+        println!("probe positions: {positions}, with enough samples: {both_sampled}");
+        println!("error part passes: old window rule {old_pass}, new upper bound {new_pass}");
+        let g = m.gate[&probe];
+        println!("end: n_eff {:.1}, decayed rate {:.1} %, bound {:.1} %", g.n, g.err_rate() * 100.0, g.upper() * 100.0);
+        assert_eq!(g.positions, positions);
     }
 
     #[test]
