@@ -41,14 +41,63 @@ impl Rng {
     }
 }
 
+/// One context target: `(prev, key, next, weight)`; `None` = any neighbour, `' '` = word edge.
+pub type Context = (Option<char>, char, Option<char>, f64);
+
+/// Contexts the learner fails in (from `Model::top_contexts`), weights on [0, 4].
+#[derive(Clone, Debug, Default)]
+pub struct Targets {
+    /// the targets in model order (sorted by weight)
+    pub context: Vec<Context>,
+    /// lookup by key: (prev, next, weight); only read by key, never iterated as a whole
+    by_key: HashMap<char, Vec<(Option<char>, Option<char>, f64)>>,
+}
+
+impl Targets {
+    pub fn new(context: Vec<Context>) -> Self {
+        let mut by_key: HashMap<char, Vec<(Option<char>, Option<char>, f64)>> = HashMap::new();
+        for &(p, c, n, w) in &context {
+            by_key.entry(c).or_default().push((p, n, w));
+        }
+        Targets { context, by_key }
+    }
+
+    /// Weight of key `c` between `prev` and `next`: the best matching target. A `Some`
+    /// neighbour of a target must equal the actual one; a triple matching only one side
+    /// counts half.
+    pub fn at(&self, prev: Option<char>, c: char, next: Option<char>) -> f64 {
+        let Some(es) = self.by_key.get(&c) else { return 0.0 };
+        es.iter()
+            .map(|&(p, n, w)| {
+                let pm = p.map(|p| Some(p) == prev);
+                let nm = n.map(|n| Some(n) == next);
+                match (pm, nm) {
+                    (Some(true), Some(true)) => w,
+                    (Some(true), Some(false)) | (Some(false), Some(true)) => w * 0.5,
+                    (Some(a), None) | (None, Some(a)) => if a { w } else { 0.0 },
+                    (None, None) => w,
+                    _ => 0.0,
+                }
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// Targets at a word edge (key `' '`).
+    fn edges(&self) -> Vec<Context> {
+        self.context.iter().copied().filter(|t| t.1 == ' ').collect()
+    }
+}
+
 /// What the generator needs to know about the learner.
 pub struct GenCtx<'a> {
     pub allowed: &'a HashSet<char>,
     pub shift: bool,
     pub key_w: &'a HashMap<char, f64>,
+    /// pair weights, only for pseudo words (contexts in `targets` score real text)
     pub bigram_w: &'a HashMap<(char, char), f64>,
     pub confusions: &'a [(char, char)],
     pub focus: Option<char>,
+    pub targets: &'a Targets,
 }
 
 impl GenCtx<'_> {
@@ -56,18 +105,22 @@ impl GenCtx<'_> {
         let base = self.key_w.get(&c).copied().unwrap_or(0.0);
         base + if Some(c) == self.focus { 1.5 } else { 0.0 }
     }
-    /// How much a word/sentence trains current weaknesses: the strongest weak letter or pair
-    /// it contains plus the density of weak material (so long words are not favoured just for
-    /// being long).
+    /// How much a word/sentence trains current weaknesses: the strongest weak letter or
+    /// context it contains plus the density of weak material (so long words are not favoured
+    /// just for being long). Contexts see the token with its surrounding spaces, so word edges
+    /// count.
     fn score(&self, s: &str) -> f64 {
         let cs: Vec<char> = s.chars().filter(|c| *c != ' ').collect();
         if cs.is_empty() {
             return 0.0;
         }
         let ws: Vec<f64> = cs.iter().map(|c| self.kw(*c)).collect();
-        let pairs: Vec<f64> = cs.windows(2).map(|w| self.bigram_w.get(&(w[0], w[1])).copied().unwrap_or(0.0)).collect();
-        let max = ws.iter().chain(pairs.iter()).copied().fold(0.0, f64::max);
-        let density = (ws.iter().sum::<f64>() + pairs.iter().sum::<f64>()) / cs.len() as f64;
+        let padded: Vec<char> = std::iter::once(' ').chain(s.chars()).chain(std::iter::once(' ')).collect();
+        let ctx: Vec<f64> = (0..padded.len())
+            .map(|i| self.targets.at(i.checked_sub(1).map(|j| padded[j]), padded[i], padded.get(i + 1).copied()))
+            .collect();
+        let max = ws.iter().chain(ctx.iter()).copied().fold(0.0, f64::max);
+        let density = (ws.iter().sum::<f64>() + ctx.iter().sum::<f64>()) / cs.len() as f64;
         max + density
     }
 }
@@ -297,14 +350,63 @@ impl TextGen {
         }
     }
 
+    /// Candidate-word pairs that differ only in one `a` ↔ `b` (e.g. "um"/"im"), in
+    /// candidate order. `cand_words` is sorted, so partners are found by binary search.
+    fn minimal_pairs(&self, a: char, b: char) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for w in &self.cand_words {
+            let cs: Vec<char> = w.chars().collect();
+            for i in 0..cs.len() {
+                if cs[i] != a {
+                    continue;
+                }
+                let mut v = cs.clone();
+                v[i] = b;
+                let partner: String = v.into_iter().collect();
+                if self.cand_words.binary_search(&partner).is_ok() {
+                    out.push((w.clone(), partner));
+                }
+            }
+        }
+        out
+    }
+
+    /// Two candidate words around a weak word-edge context: the first ends with the target's
+    /// `prev`, the second starts with its `next` (where given). None when no word fits.
+    fn edge_pair(&mut self, edges: &[Context], ctx: &GenCtx) -> Option<(String, String)> {
+        let ws: Vec<f64> = edges.iter().map(|t| t.3).collect();
+        let (prev, _, next, _) = edges[self.rng.pick_weighted(&ws)];
+        let firsts: Vec<String> =
+            self.cand_words.iter().filter(|w| prev.is_none_or(|p| w.ends_with(p))).cloned().collect();
+        let seconds: Vec<String> =
+            self.cand_words.iter().filter(|w| next.is_none_or(|n| w.starts_with(n))).cloned().collect();
+        if firsts.is_empty() || seconds.is_empty() {
+            return None;
+        }
+        let x = firsts[self.pick_scored(&firsts, ctx)].clone();
+        let y = seconds[self.pick_scored(&seconds, ctx)].clone();
+        Some((x, y))
+    }
+
     fn fill_queue(&mut self, ctx: &GenCtx) {
         self.refresh(ctx);
         let n_words = self.cand_words.len();
         let n_sent = self.cand_sent.len();
-        // Confusion-pair drill: put the two keys next to each other.
+        // Confusion-pair drill: a real minimal pair (um/im) if one exists, else put the two keys
+        // next to each other.
         if !ctx.confusions.is_empty() && self.rng.f() < 0.12 {
             let (a, b) = ctx.confusions[self.rng.range(ctx.confusions.len())];
             if ctx.allowed.contains(&a) && ctx.allowed.contains(&b) && a.is_alphabetic() && b.is_alphabetic() {
+                let pairs = self.minimal_pairs(a, b);
+                if !pairs.is_empty() {
+                    let (x, y) = pairs[self.rng.range(pairs.len())].clone();
+                    let (x, y) = if self.rng.f() < 0.5 { (x, y) } else { (y, x) };
+                    self.queue.push_back(x);
+                    self.queue.push_back(y);
+                    self.mode_hint = "Kontrastwörter";
+                    self.queue_sentence = None;
+                    return;
+                }
                 let both: Vec<String> =
                     self.cand_words.iter().filter(|w| w.contains(a) && w.contains(b)).cloned().collect();
                 if !both.is_empty() {
@@ -315,6 +417,17 @@ impl TextGen {
                     self.queue.push_back(format!("{b}{a}{b}"));
                 }
                 self.mode_hint = "Verwechslungen";
+                self.queue_sentence = None;
+                return;
+            }
+        }
+        // Word-edge drill: two words whose boundary is a weak context (e.g. "das␣" or "s␣d").
+        let edges = ctx.targets.edges();
+        if !edges.is_empty() && self.rng.f() < 0.12 {
+            if let Some((x, y)) = self.edge_pair(&edges, ctx) {
+                self.queue.push_back(x);
+                self.queue.push_back(y);
+                self.mode_hint = "Wortgrenzen";
                 self.queue_sentence = None;
                 return;
             }
@@ -391,16 +504,13 @@ impl TextGen {
         }
     }
 
-    /// Targeted repetition after a word with mistakes: the word once more, then for each
-    /// mistyped spot (max. 2) a word containing the same letter pair (or at least the letter),
-    /// falling back to a short drill.
+    /// Targeted practice after a word with mistakes: for each mistyped spot (max. 2) a word
+    /// containing the same letter pair (or at least the letter), falling back to a short drill.
+    /// The word itself is not repeated here; the app schedules it delayed (`Stream::schedule_repeat`).
     pub fn repair_words(&mut self, ctx: &GenCtx, word: &str, errors: &[(Option<char>, char)]) -> Vec<String> {
         self.refresh(ctx);
         let mut out = Vec::new();
         let fits = |w: &str| w.chars().all(|c| ctx.allowed.contains(&c));
-        if !word.is_empty() && word.chars().count() <= 14 && fits(word) {
-            out.push(word.to_string());
-        }
         let mut seen: Vec<(Option<char>, char)> = Vec::new();
         for &(prev, c) in errors {
             if seen.contains(&(prev, c)) || seen.len() >= 2 || c == ' ' {
@@ -494,9 +604,10 @@ mod tests {
     fn only_allowed_chars_at_every_stage() {
         let kw = HashMap::new();
         let bw = HashMap::new();
+        let tg = Targets::default();
         for n in 1..=STAGES.len() {
             let (allowed, shift) = allowed_chars(n);
-            let ctx = GenCtx { allowed: &allowed, shift, key_w: &kw, bigram_w: &bw, confusions: &[], focus: None };
+            let ctx = GenCtx { allowed: &allowed, shift, key_w: &kw, bigram_w: &bw, confusions: &[], focus: None, targets: &tg };
             let mut g = TextGen::new(42 + n as u64);
             for _ in 0..40 {
                 let l = g.line(&ctx, 44);
@@ -513,7 +624,8 @@ mod tests {
         let (allowed, shift) = allowed_chars(8);
         let kw = HashMap::new();
         let bw = HashMap::new();
-        let ctx = GenCtx { allowed: &allowed, shift, key_w: &kw, bigram_w: &bw, confusions: &[], focus: None };
+        let tg = Targets::default();
+        let ctx = GenCtx { allowed: &allowed, shift, key_w: &kw, bigram_w: &bw, confusions: &[], focus: None, targets: &tg };
         let mut g = TextGen::new(5);
         let id = g.inject("das fass da", "test");
         assert_eq!(g.next_token(&ctx), "das");
@@ -540,13 +652,145 @@ mod tests {
         let (allowed, shift) = allowed_chars(8); // up to h
         let kw = HashMap::new();
         let bw = HashMap::new();
-        let ctx = GenCtx { allowed: &allowed, shift, key_w: &kw, bigram_w: &bw, confusions: &[], focus: None };
+        let tg = Targets::default();
+        let ctx = GenCtx { allowed: &allowed, shift, key_w: &kw, bigram_w: &bw, confusions: &[], focus: None, targets: &tg };
         let mut g = TextGen::new(3);
         let r = g.repair_words(&ctx, "fest", &[(Some('e'), 's')]);
-        assert_eq!(r[0], "fest");
-        assert!(r.len() == 2 && r[1].contains("es") && r[1] != "fest", "{r:?}");
+        // the word itself is repeated later (delayed), not here
+        assert!(r.len() == 1 && r[0].contains("es") && r[0] != "fest", "{r:?}");
         for w in &r {
             assert!(w.chars().all(|c| allowed.contains(&c)));
+        }
+    }
+
+    fn ctx_with<'a>(
+        allowed: &'a HashSet<char>,
+        shift: bool,
+        kw: &'a HashMap<char, f64>,
+        bw: &'a HashMap<(char, char), f64>,
+        confusions: &'a [(char, char)],
+        tg: &'a Targets,
+    ) -> GenCtx<'a> {
+        GenCtx { allowed, shift, key_w: kw, bigram_w: bw, confusions, focus: None, targets: tg }
+    }
+
+    /// AC: a context target (e, u, i) with weight 3 at stage 8 raises the share of words with
+    /// `eu` or `ui` at least 1.5×.
+    #[test]
+    fn context_target_raises_matching_words() {
+        let (allowed, shift) = allowed_chars(8);
+        let (kw, bw) = (HashMap::new(), HashMap::new());
+        let share = |tg: &Targets| {
+            let ctx = ctx_with(&allowed, shift, &kw, &bw, &[], tg);
+            let mut g = TextGen::new(17);
+            let text: String = (0..300).map(|_| g.line(&ctx, 44)).collect();
+            let words: Vec<&str> = text.split_whitespace().collect();
+            words.iter().filter(|w| w.contains("eu") || w.contains("ui")).count() as f64 / words.len() as f64
+        };
+        let base = share(&Targets::default());
+        let boosted = share(&Targets::new(vec![(Some('e'), 'u', Some('i'), 3.0)]));
+        eprintln!("eu/ui-Anteil {base:.3} -> {boosted:.3}");
+        assert!(base > 0.0 && boosted >= base * 1.5, "{base:.3} -> {boosted:.3}");
+    }
+
+    #[test]
+    fn context_matching_and_word_edges() {
+        let t = Targets::new(vec![(Some('e'), 'u', Some('i'), 3.0), (Some('s'), ' ', None, 2.0), (None, 'a', Some('n'), 1.0)]);
+        assert_eq!(t.at(Some('e'), 'u', Some('i')), 3.0);
+        assert_eq!(t.at(Some('e'), 'u', Some('x')), 1.5, "triple matching one side counts half");
+        assert_eq!(t.at(Some('x'), 'u', Some('i')), 1.5);
+        assert_eq!(t.at(Some('x'), 'u', None), 0.0);
+        assert_eq!(t.at(Some('s'), ' ', None), 2.0);
+        assert_eq!(t.at(Some('s'), ' ', Some('d')), 2.0);
+        assert_eq!(t.at(Some('d'), ' ', Some('s')), 0.0);
+        assert_eq!(t.at(None, 'a', Some('n')), 1.0);
+        assert_eq!(t.at(Some('d'), 'a', Some('s')), 0.0);
+        // scoring pads the token with spaces: a word ending in `s` gains from (s, ' ', None)
+        let (allowed, shift) = allowed_chars(8);
+        let (kw, bw) = (HashMap::new(), HashMap::new());
+        let tg = Targets::new(vec![(Some('s'), ' ', None, 2.0)]);
+        let ctx = ctx_with(&allowed, shift, &kw, &bw, &[], &tg);
+        assert!(ctx.score("das") > 2.0, "{}", ctx.score("das"));
+        assert_eq!(ctx.score("dann"), 0.0);
+        let empty = Targets::default();
+        assert_eq!(ctx_with(&allowed, shift, &kw, &bw, &[], &empty).score("das"), 0.0);
+    }
+
+    /// AC: the confusion (u, i) is drilled with a real minimal pair when one exists.
+    #[test]
+    fn confusion_drill_offers_minimal_pairs() {
+        let (allowed, shift) = allowed_chars(STAGES.len());
+        let (kw, bw, tg) = (HashMap::new(), HashMap::new(), Targets::default());
+        let conf = [('u', 'i')];
+        let ctx = ctx_with(&allowed, shift, &kw, &bw, &conf, &tg);
+        let mut g = TextGen::new(23);
+        g.refresh(&ctx);
+        let pairs = g.minimal_pairs('u', 'i');
+        assert!(pairs.contains(&("um".to_string(), "im".to_string())), "{pairs:?}");
+        let mut drills = 0;
+        for _ in 0..400 {
+            g.clear_queue();
+            g.fill_queue(&ctx);
+            if g.mode_hint != "Kontrastwörter" {
+                assert_ne!(g.mode_hint, "Verwechslungen", "a pair exists, so no fallback drill");
+                continue;
+            }
+            drills += 1;
+            let q: Vec<Vec<char>> = g.queue.iter().map(|w| w.chars().collect()).collect();
+            assert_eq!(q.len(), 2);
+            assert_eq!(q[0].len(), q[1].len());
+            let diff: Vec<(char, char)> = q[0].iter().zip(&q[1]).filter(|(x, y)| x != y).map(|(x, y)| (*x, *y)).collect();
+            assert!(diff == [('u', 'i')] || diff == [('i', 'u')], "{:?}", g.queue);
+        }
+        assert!(drills > 10, "{drills}");
+    }
+
+    /// Without a minimal pair the old confusion drill runs.
+    #[test]
+    fn confusion_drill_without_pair_falls_back() {
+        let (allowed, shift) = allowed_chars(1);
+        let (kw, bw, tg) = (HashMap::new(), HashMap::new(), Targets::default());
+        let conf = [('ö', 'j')];
+        let ctx = ctx_with(&allowed, shift, &kw, &bw, &conf, &tg);
+        let mut g = TextGen::new(29);
+        g.refresh(&ctx);
+        assert!(g.minimal_pairs('ö', 'j').is_empty());
+        let mut seen = false;
+        for _ in 0..200 {
+            g.clear_queue();
+            g.fill_queue(&ctx);
+            assert_ne!(g.mode_hint, "Kontrastwörter");
+            seen |= g.mode_hint == "Verwechslungen";
+        }
+        assert!(seen);
+    }
+
+    /// A word-edge target gets a word-pair drill across the boundary.
+    #[test]
+    fn word_edge_drill_spans_the_boundary() {
+        let (allowed, shift) = allowed_chars(8);
+        let (kw, bw) = (HashMap::new(), HashMap::new());
+        let tg = Targets::new(vec![(Some('s'), ' ', Some('d'), 2.0)]);
+        let ctx = ctx_with(&allowed, shift, &kw, &bw, &[], &tg);
+        let mut g = TextGen::new(31);
+        let mut drills = 0;
+        for _ in 0..300 {
+            g.clear_queue();
+            g.fill_queue(&ctx);
+            if g.mode_hint == "Wortgrenzen" {
+                drills += 1;
+                assert_eq!(g.queue.len(), 2);
+                assert!(g.queue[0].ends_with('s') && g.queue[1].starts_with('d'), "{:?}", g.queue);
+            }
+        }
+        assert!(drills > 10, "{drills}");
+        // no edge target: no edge drill
+        let empty = Targets::default();
+        let ctx = ctx_with(&allowed, shift, &kw, &bw, &[], &empty);
+        for _ in 0..200 {
+            g.clear_queue();
+            g.fill_queue(&ctx);
+            assert_ne!(g.mode_hint, "Wortgrenzen");
         }
     }
 
@@ -554,8 +798,9 @@ mod tests {
     fn weakness_raises_frequency() {
         let (allowed, shift) = allowed_chars(6);
         let bw = HashMap::new();
+        let tg = Targets::default();
         let count = |kw: &HashMap<char, f64>| {
-            let ctx = GenCtx { allowed: &allowed, shift, key_w: kw, bigram_w: &bw, confusions: &[], focus: None };
+            let ctx = GenCtx { allowed: &allowed, shift, key_w: kw, bigram_w: &bw, confusions: &[], focus: None, targets: &tg };
             let mut g = TextGen::new(7);
             let text: String = (0..200).map(|_| g.line(&ctx, 44)).collect();
             let k = text.chars().filter(|c| *c == 'k').count() as f64;
@@ -592,7 +837,8 @@ mod tests {
         let share = |m: &Model| {
             let kw: HashMap<char, f64> = allowed.iter().map(|&c| (c, m.key_weakness(c, 30.0))).collect();
             let bw = HashMap::new();
-            let ctx = GenCtx { allowed: &allowed, shift, key_w: &kw, bigram_w: &bw, confusions: &[], focus: None };
+            let tg = Targets::default();
+            let ctx = GenCtx { allowed: &allowed, shift, key_w: &kw, bigram_w: &bw, confusions: &[], focus: None, targets: &tg };
             let mut g = TextGen::new(11);
             let text: String = (0..400).map(|_| g.line(&ctx, 44)).collect();
             let letters = text.chars().filter(|c| c.is_alphabetic()).count() as f64;
@@ -625,7 +871,8 @@ mod tests {
             'outer: for _round in 0..4000 {
                 let kw: HashMap<char, f64> = allowed.iter().map(|&c| (c, m.key_weakness(c, 30.0))).collect();
                 let bw = HashMap::new();
-                let ctx = GenCtx { allowed: &allowed, shift, key_w: &kw, bigram_w: &bw, confusions: &[], focus: None };
+                let tg = Targets::default();
+                let ctx = GenCtx { allowed: &allowed, shift, key_w: &kw, bigram_w: &bw, confusions: &[], focus: None, targets: &tg };
                 let tok = g.next_token(&ctx);
                 for c in tok.chars().chain(std::iter::once(' ')) {
                     keystrokes += 1;
