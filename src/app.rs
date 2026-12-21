@@ -395,10 +395,9 @@ impl App {
         if let Some(mut o) = f.obs {
             if !self.session_started_in_db {
                 let id = self.store.new_session();
-                self.typing.new_session(id);
+                // `feed` already scored this keystroke: attach the id without resetting counters.
+                self.typing.open_session(id, ev.t, &mut o);
                 self.session_started_in_db = true;
-                o.session_id = id;
-                o.t_ms = 0.0;
             }
             self.model.observe(&o);
             self.pending.push(o);

@@ -107,6 +107,16 @@ impl Typing {
         self.last_ok = None;
     }
 
+    /// Attach the database session created for `first`, the session's first scored keystroke
+    /// (pressed at `t`). Unlike `new_session` nothing is reset: `first` is already counted and
+    /// is the reference for the next keystroke's latency. The session starts at `t`.
+    pub fn open_session(&mut self, id: i64, t: Instant, first: &mut Obs) {
+        self.session_id = id;
+        self.session_start = t;
+        first.session_id = id;
+        first.t_ms = 0.0;
+    }
+
     pub fn expected(&self) -> Option<char> {
         self.text.get(self.pos).copied()
     }
@@ -416,6 +426,69 @@ mod tests {
         assert!(press(&mut ty, 0x29, t).obs.is_none());
         assert!(press(&mut ty, 0x39, t).obs.unwrap().correct);
         assert_eq!(ty.pos, 3);
+    }
+
+    /// What `App::handle_event` does: the DB session is opened only after `feed` has scored the
+    /// first keystroke of a session.
+    fn press_in_session(ty: &mut Typing, open: &mut bool, id: i64, sc: u16, t: Instant) -> Option<Obs> {
+        let mut o = press(ty, sc, t).obs?;
+        if !*open {
+            ty.open_session(id, t, &mut o);
+            *open = true;
+        }
+        Some(o)
+    }
+
+    #[test]
+    fn first_keystroke_of_a_session_is_counted_and_timed() {
+        let t0 = Instant::now();
+        let mut ty = Typing::new(0);
+        ty.push_str("asdf ");
+        // Two sessions: the second one starts after `end_session`'s reset, like in the app.
+        for id in [7, 8] {
+            let mut open = false;
+            let base = t0 + Duration::from_secs(1000 * (id as u64 - 6));
+            let first = press_in_session(&mut ty, &mut open, id, 0x1E, base).unwrap(); // a
+            assert_eq!((first.session_id, first.t_ms, first.latency_ms), (id, 0.0, None));
+            let second = press_in_session(&mut ty, &mut open, id, 0x1F, base + Duration::from_millis(150)).unwrap(); // s
+            assert_eq!(second.session_id, id);
+            assert_eq!(second.latency_ms.map(|x| x.round()), Some(150.0));
+            assert_eq!(second.t_ms.round(), 150.0);
+            press_in_session(&mut ty, &mut open, id, 0x20, base + Duration::from_millis(300)); // d
+            assert_eq!(ty.chars, 3, "session chars must equal correct keystrokes");
+            assert_eq!(ty.active_ms.round(), 300.0);
+            ty.new_session(0); // end_session
+            ty.clear_upcoming();
+            ty.push_str("asdf ");
+        }
+    }
+
+    #[test]
+    fn first_keystroke_of_a_session_may_be_a_mistake() {
+        let t0 = Instant::now();
+        let mut ty = Typing::new(0);
+        ty.push_str("as ");
+        let mut open = false;
+        let first = press_in_session(&mut ty, &mut open, 3, 0x20, t0).unwrap(); // d instead of a
+        assert!(!first.correct && first.session_id == 3);
+        assert_eq!(ty.errors, 1, "a first-keystroke mistake must stay counted");
+        press_in_session(&mut ty, &mut open, 3, 0x1E, t0 + Duration::from_millis(100)); // a
+        let o = press_in_session(&mut ty, &mut open, 3, 0x1F, t0 + Duration::from_millis(250)).unwrap(); // s
+        assert_eq!(o.latency_ms.map(|x| x.round()), Some(150.0));
+        assert_eq!((ty.chars, ty.errors), (2, 1));
+    }
+
+    #[test]
+    fn second_keystroke_after_a_pause_has_no_latency() {
+        let t0 = Instant::now();
+        let mut ty = Typing::new(0);
+        ty.push_str("as ");
+        let mut open = false;
+        press_in_session(&mut ty, &mut open, 4, 0x1E, t0);
+        let late = t0 + Duration::from_millis(PAUSE_MS as u64 + 100);
+        let o = press_in_session(&mut ty, &mut open, 4, 0x1F, late).unwrap();
+        assert_eq!(o.latency_ms, None);
+        assert_eq!(ty.chars, 2);
     }
 
     #[test]
