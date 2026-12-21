@@ -18,7 +18,7 @@ pub struct Position<'a> {
 /// Buffers rows until a correct row arrives. Wrong presses that never got their correct press
 /// (app closed mid-position) are discarded when the next session starts; at the end of a
 /// replay the caller simply stops pushing.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PositionSplitter {
     buf: Vec<Obs>,
     /// the buffer holds a finished position that was already handed out

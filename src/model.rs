@@ -4,20 +4,23 @@
 
 #[cfg(test)]
 mod eval;
-// Replay unit of the next model (AD-2); production use starts with the feature story (S2).
-#[cfg_attr(not(test), allow(dead_code))]
+// Replay unit of the self-learning model (AD-2).
 pub mod position;
-// Context features per position (S2); production use starts with the estimator stories.
+// Context features per position (S2); the replay and hash helpers serve tests and the harness.
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod features;
-// Word-internal key latency (S4); production use starts with the facade switch (S5).
+// Word-internal key latency (S4); prediction and eval helpers serve tests and the harness.
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod latency;
+// Hierarchical error estimate (S3); `predict` serves the harness until the context layer (S8).
 #[cfg_attr(not(test), allow(dead_code))]
 pub mod error_tree;
+// Facade source of the self-learning model (S5).
+pub mod v2;
 
 use crate::keymap::{Finger, keymap};
 use std::collections::{HashMap, HashSet};
+use v2::V2;
 
 /// One scored keystroke - the row format of the persistent log.
 #[derive(Clone, Debug)]
@@ -182,6 +185,33 @@ pub fn classify(expected: char, typed: char, next: Option<char>) -> ErrClass {
     ErrClass::Other
 }
 
+/// Which model answers the weakness facade (settings key `weakness_model`). Both always learn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WeaknessModel {
+    /// `ErrorTree` + `LatencyModel` (S3, S4)
+    #[default]
+    V2,
+    /// the decayed `Stat` counters (fallback until S9)
+    Legacy,
+}
+
+impl WeaknessModel {
+    /// `"legacy"` selects the fallback; anything else, or no value, the new model.
+    pub fn from_setting(v: Option<&str>) -> WeaknessModel {
+        match v {
+            Some("legacy") => WeaknessModel::Legacy,
+            _ => WeaknessModel::V2,
+        }
+    }
+
+    pub fn as_setting(self) -> &'static str {
+        match self {
+            WeaknessModel::V2 => "v2",
+            WeaknessModel::Legacy => "legacy",
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct Model {
     pub keys: HashMap<char, Stat>,
@@ -192,10 +222,27 @@ pub struct Model {
     /// Per key: first-try outcome of each recent completed position (gates stage unlocks).
     pub recent: HashMap<char, Recent>,
     pub total: u64,
+    /// the self-learning model, fed with every row next to the legacy counters
+    v2: V2,
+    mode: WeaknessModel,
 }
 
 impl Model {
+    pub fn mode(&self) -> WeaknessModel {
+        self.mode
+    }
+
+    /// Switches the facade; no replay needed because both models always observe.
+    pub fn set_mode(&mut self, mode: WeaknessModel) {
+        self.mode = mode;
+    }
+
     pub fn observe(&mut self, o: &Obs) {
+        self.v2.observe(o);
+        self.legacy_observe(o);
+    }
+
+    fn legacy_observe(&mut self, o: &Obs) {
         self.total += 1;
         let c = o.expected;
         if !o.correct {
@@ -254,10 +301,85 @@ impl Model {
         (err, lat)
     }
 
-    /// Weakness of a character in [0, 4]: mistakes weigh most (absolute and relative to the
-    /// learner's own average), then being slower than one's own median key, then uneven rhythm.
+    /// Weakness of a character in [0, 4], from the model selected by `mode`
+    /// (`V2::key_weakness` or `legacy_key_weakness`). Rarely seen characters get 0.6.
+    pub fn key_weakness(&self, c: char, target_wpm: f64) -> f64 {
+        match self.mode {
+            WeaknessModel::V2 => self.v2.key_weakness(c),
+            WeaknessModel::Legacy => self.legacy_key_weakness(c, target_wpm),
+        }
+    }
+
+    /// Extra weakness of a bigram beyond what its keys explain.
+    // facade for single pairs; the app reads pairs through `top_bigrams`
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn bigram_weakness(&self, a: char, b: char) -> f64 {
+        match self.mode {
+            WeaknessModel::V2 => self.v2.bigram_weakness(a, b),
+            WeaknessModel::Legacy => self.legacy_bigram_weakness(a, b),
+        }
+    }
+
+    /// The new model has no trigram level (deferred in the design), so it reports none.
+    // facade for single pairs; the app reads pairs through `top_bigrams`
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn trigram_weakness(&self, a: char, b: char, c: char) -> f64 {
+        match self.mode {
+            WeaknessModel::V2 => 0.0,
+            WeaknessModel::Legacy => self.legacy_trigram_weakness(a, b, c),
+        }
+    }
+
+    pub fn top_bigrams(&self, n: usize) -> Vec<((char, char), f64)> {
+        match self.mode {
+            WeaknessModel::V2 => self.v2.top_bigrams(n),
+            WeaknessModel::Legacy => self.legacy_top_bigrams(n),
+        }
+    }
+
+    pub fn top_trigrams(&self, n: usize) -> Vec<((char, char, char), f64)> {
+        match self.mode {
+            WeaknessModel::V2 => Vec::new(),
+            WeaknessModel::Legacy => self.legacy_top_trigrams(n),
+        }
+    }
+
+    /// Weakest characters among `allowed`.
+    pub fn weakest(&self, allowed: &HashSet<char>, target: f64, n: usize) -> Vec<(char, f64)> {
+        match self.mode {
+            WeaknessModel::V2 => self.v2.weakest(allowed, n),
+            WeaknessModel::Legacy => self.legacy_weakest(allowed, target, n),
+        }
+    }
+
+    /// How often `c` was practised (finished positions in V2, scored rows in legacy).
+    pub fn key_seen(&self, c: char) -> u64 {
+        match self.mode {
+            WeaknessModel::V2 => self.v2.seen(c),
+            WeaknessModel::Legacy => self.keys.get(&c).map_or(0, |s| s.total),
+        }
+    }
+
+    /// First-try error rate of `c` for display.
+    pub fn key_err_rate(&self, c: char) -> f64 {
+        match self.mode {
+            WeaknessModel::V2 => self.v2.err_rate(c),
+            WeaknessModel::Legacy => self.keys.get(&c).map_or(0.0, Stat::err_rate),
+        }
+    }
+
+    /// Speed of `c` in WPM for display (word-internal in V2).
+    pub fn key_wpm(&self, c: char) -> Option<f64> {
+        match self.mode {
+            WeaknessModel::V2 => self.v2.wpm(c),
+            WeaknessModel::Legacy => self.keys.get(&c).and_then(Stat::wpm),
+        }
+    }
+
+    /// Legacy weakness in [0, 4]: mistakes weigh most (absolute and relative to the learner's
+    /// own average), then being slower than one's own median key, then uneven rhythm.
     /// Rarely seen characters get a moderate exploration weight.
-    pub fn key_weakness(&self, c: char, _target_wpm: f64) -> f64 {
+    fn legacy_key_weakness(&self, c: char, _target_wpm: f64) -> f64 {
         let Some(s) = self.keys.get(&c) else { return 0.6 };
         if s.total < 5 {
             return 0.6;
@@ -278,7 +400,7 @@ impl Model {
     }
 
     /// Extra weakness of a bigram beyond what its second key explains.
-    pub fn bigram_weakness(&self, a: char, b: char) -> f64 {
+    fn legacy_bigram_weakness(&self, a: char, b: char) -> f64 {
         let (Some(bs), Some(ks)) = (self.bigrams.get(&(a, b)), self.keys.get(&b)) else { return 0.0 };
         if bs.total < 8 {
             return 0.0;
@@ -292,7 +414,7 @@ impl Model {
         (e + sp + r).min(3.0)
     }
 
-    pub fn trigram_weakness(&self, a: char, b: char, c: char) -> f64 {
+    fn legacy_trigram_weakness(&self, a: char, b: char, c: char) -> f64 {
         let (Some(t), Some(bs)) = (self.trigrams.get(&(a, b, c)), self.bigrams.get(&(b, c))) else { return 0.0 };
         if t.total < 8 || t.lat_n < 6 {
             return 0.0;
@@ -305,11 +427,11 @@ impl Model {
         (e + sp).min(3.0)
     }
 
-    pub fn top_bigrams(&self, n: usize) -> Vec<((char, char), f64)> {
+    fn legacy_top_bigrams(&self, n: usize) -> Vec<((char, char), f64)> {
         let mut v: Vec<_> = self
             .bigrams
             .keys()
-            .map(|&(a, b)| ((a, b), self.bigram_weakness(a, b)))
+            .map(|&(a, b)| ((a, b), self.legacy_bigram_weakness(a, b)))
             .filter(|(_, w)| *w > 0.05)
             .collect();
         v.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -317,11 +439,11 @@ impl Model {
         v
     }
 
-    pub fn top_trigrams(&self, n: usize) -> Vec<((char, char, char), f64)> {
+    fn legacy_top_trigrams(&self, n: usize) -> Vec<((char, char, char), f64)> {
         let mut v: Vec<_> = self
             .trigrams
             .keys()
-            .map(|&(a, b, c)| ((a, b, c), self.trigram_weakness(a, b, c)))
+            .map(|&(a, b, c)| ((a, b, c), self.legacy_trigram_weakness(a, b, c)))
             .filter(|(_, w)| *w > 0.05)
             .collect();
         v.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -336,13 +458,12 @@ impl Model {
         v
     }
 
-    /// Weakest characters among `allowed`.
-    pub fn weakest(&self, allowed: &HashSet<char>, target: f64, n: usize) -> Vec<(char, f64)> {
+    fn legacy_weakest(&self, allowed: &HashSet<char>, target: f64, n: usize) -> Vec<(char, f64)> {
         let mut v: Vec<_> = allowed
             .iter()
             .filter(|c| **c != ' ')
             .filter(|c| self.keys.get(c).is_some_and(|s| s.total >= 5))
-            .map(|&c| (c, self.key_weakness(c, target)))
+            .map(|&c| (c, self.legacy_key_weakness(c, target)))
             .filter(|(_, w)| *w > 0.05)
             .collect();
         v.sort_by(|a, b| b.1.total_cmp(&a.1));
@@ -497,12 +618,27 @@ mod tests {
         }
     }
 
+    const MODES: [WeaknessModel; 2] = [WeaknessModel::V2, WeaknessModel::Legacy];
+
+    fn model_in(mode: WeaknessModel) -> Model {
+        let mut m = Model::default();
+        m.set_mode(mode);
+        m
+    }
+
     /// Simulated typists: a flawless one produces no weaknesses, a planted weakness is found.
+    /// Runs in both modes.
     #[test]
     fn simulated_typist() {
+        for mode in MODES {
+            simulated_typist_in(mode);
+        }
+    }
+
+    fn simulated_typist_in(mode: WeaknessModel) {
         let target = 25.0;
-        let mut perfect = Model::default();
-        let mut flawed = Model::default();
+        let mut perfect = model_in(mode);
+        let mut flawed = model_in(mode);
         let chars = "asdfjklö";
         for i in 0..2000 {
             let c = chars.chars().nth(i % 8).unwrap();
@@ -516,7 +652,7 @@ mod tests {
         let allowed: HashSet<char> = chars.chars().collect();
         assert!(perfect.weakest(&allowed, target, 10).is_empty());
         let weak: Vec<char> = flawed.weakest(&allowed, target, 2).into_iter().map(|x| x.0).collect();
-        assert!(weak.contains(&'k') && weak.contains(&'ö'), "{weak:?}");
+        assert!(weak.contains(&'k') && weak.contains(&'ö'), "{mode:?}: {weak:?}");
         assert!(readiness(&perfect, 1, target).ready);
         assert!(!readiness(&flawed, 1, target).ready);
         assert_eq!(flawed.top_confusions(1)[0].0, ('k', 'd'));
@@ -524,7 +660,13 @@ mod tests {
 
     #[test]
     fn recovery_fades_weakness() {
-        let mut m = Model::default();
+        for mode in MODES {
+            recovery_fades_weakness_in(mode);
+        }
+    }
+
+    fn recovery_fades_weakness_in(mode: WeaknessModel) {
+        let mut m = model_in(mode);
         for _ in 0..30 {
             m.observe(&obs('a', false, 's', 0.0));
             m.observe(&obs('a', true, 'a', 250.0));
@@ -533,7 +675,291 @@ mod tests {
         for _ in 0..200 {
             m.observe(&obs('a', true, 'a', 250.0));
         }
-        assert!(m.key_weakness('a', 25.0) < before * 0.2);
+        let after = m.key_weakness('a', 25.0);
+        assert!(before > 1.0 && after < before * 0.2, "{mode:?}: {before} -> {after}");
+    }
+
+    #[test]
+    fn weakness_model_setting() {
+        assert_eq!(Model::default().mode(), WeaknessModel::V2);
+        assert_eq!(WeaknessModel::default(), WeaknessModel::V2);
+        assert_eq!(WeaknessModel::from_setting(Some("legacy")), WeaknessModel::Legacy);
+        assert_eq!(WeaknessModel::from_setting(Some("v2")), WeaknessModel::V2);
+        assert_eq!(WeaknessModel::from_setting(None), WeaknessModel::V2);
+        assert_eq!(WeaknessModel::from_setting(Some("xyz")), WeaknessModel::V2);
+        for m in MODES {
+            assert_eq!(WeaknessModel::from_setting(Some(m.as_setting())), m);
+        }
+    }
+
+    /// Every facade answer of a model, for comparing two models. Floats are rounded to 1e-9 and
+    /// lists sorted by key, because legacy `baseline` sums in `HashMap` order (last-bit noise
+    /// between two instances, AD-3) and legacy `weakest` orders ties by `HashSet` order.
+    fn answers(m: &Model) -> String {
+        let r = |x: f64| format!("{x:.9}");
+        let (allowed, _) = allowed_chars(STAGES.len());
+        let mut cs: Vec<char> = allowed.iter().copied().collect();
+        cs.sort_unstable();
+        let keys: Vec<_> = cs
+            .iter()
+            .map(|&c| (c, r(m.key_weakness(c, 30.0)), m.key_seen(c), r(m.key_err_rate(c)), m.key_wpm(c).map(r)))
+            .collect();
+        let mut weak: Vec<_> = m.weakest(&allowed, 30.0, 1000).into_iter().map(|(c, w)| (c, r(w))).collect();
+        weak.sort();
+        let mut pairs: Vec<_> =
+            m.top_bigrams(100_000).into_iter().map(|((a, b), w)| ((a, b), r(w), r(m.bigram_weakness(a, b)))).collect();
+        pairs.sort();
+        let mut tri: Vec<_> = m
+            .top_trigrams(100_000)
+            .into_iter()
+            .map(|((a, b, c), w)| ((a, b, c), r(w), r(m.trigram_weakness(a, b, c))))
+            .collect();
+        tri.sort();
+        let mut conf: Vec<_> = m.top_confusions(1000).into_iter().map(|(k, n)| (k, r(n))).collect();
+        conf.sort();
+        format!("{keys:?}|{weak:?}|{pairs:?}|{tri:?}|{conf:?}|{}", readiness(m, 1, 30.0).ready)
+    }
+
+    #[test]
+    fn switching_modes_needs_no_replay() {
+        let log = v2::tests::context_log(21, 700);
+        let mut m = Model::default();
+        let mut legacy_only = model_in(WeaknessModel::Legacy);
+        for o in &log {
+            m.observe(o);
+            legacy_only.observe(o);
+        }
+        let v2_before = answers(&m);
+        m.set_mode(WeaknessModel::Legacy);
+        assert_eq!(m.mode(), WeaknessModel::Legacy);
+        let legacy = answers(&m);
+        assert_eq!(legacy, answers(&legacy_only));
+        assert_ne!(legacy, v2_before, "the modes must answer differently on this log");
+        m.set_mode(WeaknessModel::V2);
+        assert_eq!(answers(&m), v2_before);
+    }
+
+    /// `Model::observe` feeds the V2 part exactly like a standalone `V2` (same state hash) and
+    /// still counts every row in the legacy `total`.
+    #[test]
+    fn model_feeds_v2_and_legacy_alike() {
+        let log = v2::tests::context_log(8, 300);
+        let mut m = Model::default();
+        log.iter().for_each(|o| m.observe(o));
+        let mut v2_only = V2::default();
+        log.iter().for_each(|o| v2_only.observe(o));
+        assert_eq!(m.v2.state_hash(), v2_only.state_hash());
+        assert_eq!(m.total, log.len() as u64);
+    }
+
+    /// AD-5 through the facade: `b` mostly starts words; the reading pause is no key weakness in
+    /// V2, while legacy books it on `b`.
+    #[test]
+    fn word_start_pause_is_no_weakness_in_v2() {
+        let log = latency::tests::typist_log(11, 3000, 200.0);
+        let mut m = Model::default();
+        log.iter().for_each(|o| m.observe(o));
+        let (b, e) = (m.key_weakness('b', 30.0), m.key_weakness('e', 30.0));
+        assert!(b <= e + 0.05, "v2 b {b:.3} e {e:.3}");
+        m.set_mode(WeaknessModel::Legacy);
+        let (lb, le) = (m.key_weakness('b', 30.0), m.key_weakness('e', 30.0));
+        assert!(lb > le, "legacy b {lb:.3} e {le:.3}");
+    }
+
+    #[test]
+    fn context_pair_shows_in_v2_without_trigrams() {
+        let log = v2::tests::context_log(3, 1500);
+        let mut m = Model::default();
+        log.iter().for_each(|o| m.observe(o));
+        assert!(m.top_bigrams(40).iter().any(|(p, _)| *p == ('l', 'k')));
+        assert!(m.top_trigrams(5).is_empty());
+        assert_eq!(m.trigram_weakness('l', 'l', 'k'), 0.0);
+        assert!(m.bigram_weakness('l', 'k') > 0.05);
+    }
+
+    #[test]
+    fn same_log_gives_the_same_v2_answers() {
+        let log = v2::tests::context_log(13, 500);
+        let replay = || {
+            let mut m = Model::default();
+            log.iter().for_each(|o| m.observe(o));
+            m
+        };
+        let (a, b) = (replay(), replay());
+        assert_eq!(a.v2.state_hash(), b.v2.state_hash());
+        assert_eq!(answers(&a), answers(&b));
+    }
+
+    /// Seeded synthetic log of `rows` rows: several sessions, words over the full lower-case
+    /// alphabet, ~3 % wrong presses, latencies with occasional pauses.
+    fn synthetic_rows(rows: usize) -> Vec<Obs> {
+        let letters: Vec<char> = "abcdefghijklmnopqrstuvwxyzäöüß".chars().collect();
+        let mut rng = crate::textgen::Rng::new(0x5eed_0005);
+        let mut log = Vec::with_capacity(rows + 8);
+        let mut text: Vec<char> = Vec::new();
+        let (mut i, mut session, mut t) = (0usize, 1i64, 0.0f64);
+        while log.len() < rows {
+            if i + 2 >= text.len() {
+                text.clear();
+                for _ in 0..200 {
+                    for _ in 0..2 + rng.range(6) {
+                        text.push(letters[rng.range(letters.len())]);
+                    }
+                    text.push(' ');
+                }
+                i = 0;
+                session += 1;
+                t = 0.0;
+            }
+            let c = text[i];
+            let prev = i.checked_sub(1).map(|j| text[j]);
+            let prev2 = i.checked_sub(2).map(|j| text[j]);
+            let next = text.get(i + 1).copied();
+            let wrong = rng.f() < 0.03;
+            let mut o = Obs {
+                session_id: session,
+                t_ms: t,
+                expected: c,
+                typed: Some(c),
+                sc: 0,
+                correct: true,
+                first_try: !wrong,
+                latency_ms: None,
+                prev,
+                prev2,
+                next,
+            };
+            if wrong {
+                t += 150.0;
+                log.push(Obs { correct: false, typed: Some(letters[rng.range(letters.len())]), t_ms: t, ..o.clone() });
+            }
+            let lat = if rng.f() < 0.01 { None } else { Some(120.0 + 300.0 * rng.f() as f32) };
+            t += lat.unwrap_or(3000.0) as f64;
+            o.t_ms = t;
+            o.latency_ms = lat;
+            log.push(o);
+            i += 1;
+        }
+        log
+    }
+
+    /// AD-7/AD-9: `cargo test --release replay_cost -- --ignored --nocapture`. Replays 1 000 000
+    /// synthetic rows into the full `Model` (legacy and V2). Prints numbers only.
+    #[test]
+    #[ignore]
+    fn replay_cost() {
+        let log = synthetic_rows(1_000_000);
+        let start = std::time::Instant::now();
+        let mut m = Model::default();
+        for o in &log {
+            m.observe(o);
+        }
+        let total = start.elapsed().as_secs_f64();
+        let per_row_us = total * 1e6 / log.len() as f64;
+        // a query after the replay must not dominate either
+        let q = std::time::Instant::now();
+        let (allowed, _) = allowed_chars(STAGES.len());
+        let w = m.weakest(&allowed, 30.0, 10).len() + m.top_bigrams(40).len();
+        let query_ms = q.elapsed().as_secs_f64() * 1e3;
+        println!("rows: {}", log.len());
+        println!("replay: {total:.3} s, mean observe {per_row_us:.3} us, first query {query_ms:.3} ms ({w} entries)");
+        if cfg!(debug_assertions) {
+            println!("debug build: limits are checked in release only (cargo test --release)");
+            return;
+        }
+        assert!(total < 1.0, "replay {total:.3} s >= 1 s");
+        assert!(per_row_us < 10.0, "mean observe {per_row_us:.3} us >= 10 us");
+    }
+
+    /// Spearman rank correlation with average ranks for ties.
+    fn spearman(x: &[f64], y: &[f64]) -> f64 {
+        fn ranks(v: &[f64]) -> Vec<f64> {
+            let mut idx: Vec<usize> = (0..v.len()).collect();
+            idx.sort_by(|&a, &b| v[a].total_cmp(&v[b]));
+            let mut r = vec![0.0; v.len()];
+            let mut i = 0;
+            while i < idx.len() {
+                let mut j = i;
+                while j + 1 < idx.len() && v[idx[j + 1]] == v[idx[i]] {
+                    j += 1;
+                }
+                let avg = (i + j) as f64 / 2.0 + 1.0;
+                idx[i..=j].iter().for_each(|&k| r[k] = avg);
+                i = j + 1;
+            }
+            r
+        }
+        let (rx, ry) = (ranks(x), ranks(y));
+        let n = x.len() as f64;
+        let (mx, my) = (rx.iter().sum::<f64>() / n, ry.iter().sum::<f64>() / n);
+        let cov: f64 = rx.iter().zip(&ry).map(|(a, b)| (a - mx) * (b - my)).sum();
+        let sx: f64 = rx.iter().map(|a| (a - mx).powi(2)).sum::<f64>().sqrt();
+        let sy: f64 = ry.iter().map(|b| (b - my).powi(2)).sum::<f64>().sqrt();
+        if sx == 0.0 || sy == 0.0 { 0.0 } else { cov / (sx * sy) }
+    }
+
+    #[test]
+    fn spearman_basics() {
+        assert!((spearman(&[1.0, 2.0, 3.0], &[10.0, 20.0, 30.0]) - 1.0).abs() < 1e-12);
+        assert!((spearman(&[1.0, 2.0, 3.0], &[3.0, 2.0, 1.0]) + 1.0).abs() < 1e-12);
+        assert_eq!(spearman(&[1.0, 1.0], &[1.0, 2.0]), 0.0);
+    }
+
+    /// Beyond-criteria check on real data: `TIPPEN_EVAL_DB=<copy> cargo test facade_on_real_db
+    /// -- --ignored --nocapture`. Opens the DB read-only; prints labels, counts and numbers only.
+    #[test]
+    #[ignore]
+    fn facade_on_real_db() {
+        let Some(path) = std::env::var_os("TIPPEN_EVAL_DB") else {
+            println!("facade_on_real_db: TIPPEN_EVAL_DB not set, skipped");
+            return;
+        };
+        let store = crate::storage::Store::open_read_only(std::path::Path::new(&path))
+            .unwrap_or_else(|e| panic!("TIPPEN_EVAL_DB: cannot open read-only: {:?}", e.sqlite_error_code()));
+        let obs = store.all_obs();
+        assert!(!obs.is_empty(), "no keystroke rows");
+        let replay = || {
+            let start = std::time::Instant::now();
+            let mut m = Model::default();
+            obs.iter().for_each(|o| m.observe(o));
+            (m, start.elapsed().as_secs_f64())
+        };
+        let (mut m, secs) = replay();
+        let (m2, _) = replay();
+        let (allowed, _) = allowed_chars(STAGES.len());
+        let mut cs: Vec<char> = allowed.iter().copied().collect();
+        cs.sort_unstable();
+        // INV-2: same V2 state and answers
+        assert_eq!(m.v2.state_hash(), m2.v2.state_hash(), "v2 replays differ");
+        // no Debug of the values on failure: they hold real-DB characters (INV-4)
+        assert!(m.weakest(&allowed, 30.0, 20) == m2.weakest(&allowed, 30.0, 20), "weakest differs");
+        assert!(m.top_bigrams(40) == m2.top_bigrams(40), "top_bigrams differs");
+        let v2_w: Vec<f64> = cs.iter().map(|&c| m.key_weakness(c, 30.0)).collect();
+        let bad = v2_w.iter().filter(|w| !w.is_finite() || !(0.0..=4.0).contains(*w)).count();
+        assert_eq!(bad, 0, "{bad} v2 weaknesses outside [0, 4]");
+        let v2_seen: Vec<u64> = cs.iter().map(|&c| m.key_seen(c)).collect();
+        let v2_top: Vec<char> = m.weakest(&allowed, 30.0, 5).into_iter().map(|x| x.0).collect();
+        let v2_pairs = m.top_bigrams(40).len();
+        let v2_tri = m.top_trigrams(40).len();
+        m.set_mode(WeaknessModel::Legacy);
+        let legacy_w: Vec<f64> = cs.iter().map(|&c| m.key_weakness(c, 30.0)).collect();
+        let legacy_top: Vec<char> = m.weakest(&allowed, 30.0, 5).into_iter().map(|x| x.0).collect();
+        let legacy_pairs = m.top_bigrams(40).len();
+        let legacy_tri = m.top_trigrams(40).len();
+        let both: Vec<usize> = (0..cs.len()).filter(|&i| cs[i] != ' ' && v2_seen[i] >= 5).collect();
+        let x: Vec<f64> = both.iter().map(|&i| legacy_w[i]).collect();
+        let y: Vec<f64> = both.iter().map(|&i| v2_w[i]).collect();
+        let overlap = v2_top.iter().filter(|c| legacy_top.contains(c)).count();
+        println!("rows: {}, replay {:.3} s", obs.len(), secs);
+        println!(
+            "practised keys (seen >= 5) with weakness > 0.5: v2 {}, legacy {} of {}",
+            y.iter().filter(|w| **w > 0.5).count(),
+            x.iter().filter(|w| **w > 0.5).count(),
+            both.len()
+        );
+        println!("spearman legacy vs v2 over {} keys (seen >= 5): {:.3}", both.len(), spearman(&x, &y));
+        println!("top-5 overlap: {overlap} of {}", v2_top.len().min(legacy_top.len()));
+        println!("top_bigrams(40) length: v2 {v2_pairs}, legacy {legacy_pairs}; top_trigrams(40): v2 {v2_tri}, legacy {legacy_tri}");
     }
 
     /// BUG-01/02: a key that stays at ~12 % first-try errors must never unlock the next stage,
