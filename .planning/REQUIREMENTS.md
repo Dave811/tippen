@@ -84,16 +84,52 @@ None deferred. All items discussed are either in v1 or out of scope.
 
 ## Traceability
 
-Which phases cover which requirements. Filled during roadmap creation.
+Which phases cover which requirements.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
+| GATE-01 | Phase 1 | Pending |
+| GATE-02 | Phase 1 | Pending |
+| GATE-03 | Phase 1 | Pending |
+| GATE-04 | Phase 1 | Pending |
+| GATE-05 | Phase 1 | Pending |
+| LETT-01 | Phase 2 | Pending |
+| LETT-02 | Phase 2 | Pending |
+| LETT-03 | Phase 2 | Pending |
+| LETT-04 | Phase 2 | Pending |
+| LETT-05 | Phase 2 | Pending |
+| LETT-06 | Phase 2 | Pending |
+| EASE-01 | Phase 1 | Pending |
+| EASE-02 | Phase 1 | Pending |
+| EASE-03 | Phase 1 | Pending |
+| EASE-04 | Phase 1 | Pending |
+| TOPIC-01 | Phase 3 | Pending |
+| TOPIC-02 | Phase 3 | Pending |
+| TOPIC-03 | Phase 3 | Pending |
+| TOPIC-04 | Phase 4 | Pending |
+| TOPIC-05 | Phase 3 | Pending |
+| TOPIC-06 | Phase 3 | Pending |
+| PRIV-01 | Phase 3 | Pending |
+| PRIV-02 | Phase 3 | Pending |
+| COST-01 | Phase 3 | Pending |
+| COST-02 | Phase 3 | Pending |
+| COST-03 | Phase 3 | Pending |
+| TEXT-01 | Phase 3 | Pending |
+| TEXT-02 | Phase 4 | Pending |
+| TEXT-03 | Phase 4 | Pending |
+| TEXT-04 | Phase 4 | Pending |
+| TEXT-05 | Phase 4 | Pending |
+| TEXT-06 | Phase 4 | Pending |
+| TEXT-07 | Phase 3 | Pending |
+| TEXT-08 | Phase 3 | Pending |
+| TEXT-09 | Phase 3 | Pending |
+| TEXT-10 | Phase 3 | Pending |
 
 **Coverage:**
 - v1 requirements: 36 total
-- Mapped to phases: 0
-- Unmapped: 36 ⚠️
+- Mapped to phases: 36
+- Unmapped: 0 ✓
 
 ---
 *Requirements defined: 2026-12-23*
-*Last updated: 2026-12-23 after initial definition*
+*Last updated: 2026-12-23 after roadmap creation*

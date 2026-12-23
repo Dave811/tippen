@@ -1,0 +1,84 @@
+---
+gsd_state_version: '1.0'
+status: planning
+progress:
+  total_phases: 4
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
+---
+
+# Project State
+
+## Project Reference
+
+See: .planning/PROJECT.md (updated 2026-12-23)
+
+**Core value:** Beginners keep going: they get through the first stages without frustration or boredom.
+**Current focus:** Phase 1: Fair Unlocking, Less Frustration
+
+## Current Position
+
+Phase: 1 of 4 (Fair Unlocking, Less Frustration)
+Plan: 0 of TBD in current phase
+Status: Ready to plan
+Last activity: 2026-12-23 — Roadmap created
+
+Progress: [░░░░░░░░░░] 0%
+
+## Performance Metrics
+
+**Velocity:**
+- Total plans completed: 0
+- Average duration: -
+- Total execution time: 0 hours
+
+**By Phase:**
+
+| Phase | Plans | Total | Avg/Plan |
+|-------|-------|-------|----------|
+| - | - | - | - |
+
+**Recent Trend:**
+- Last 5 plans: -
+- Trend: -
+
+*Updated after each plan completion*
+
+## Accumulated Context
+
+### Decisions
+
+Decisions are logged in PROJECT.md Key Decisions table.
+Recent decisions affecting current work:
+
+- [Phase 1]: Stages 1 to 5 unlock at up to 8 % measured errors per key, without speed; from stage 6 speed and the stricter error limit ramp up over several stages for all keys
+- [Phase 2]: Stage 1 introduces its eight keys in small groups; after the maximum duration the next letter still waits
+- [Phase 3]: Interests and text kind may go to Claude only after the user has seen this and agreed; the measurement may cost at most $5 in total
+- [Phase 4]: A running text is never interrupted; drills come between texts
+
+### Pending Todos
+
+None yet.
+
+### Blockers/Concerns
+
+- [Phase 1]: Thresholds for blocker relief and break suggestions have no evidence behind them; research recommends a simulation with seeded typists before tuning
+- [Phase 2]: The minimum and maximum length of the letter phase are open; the built-in word list has no words for `y` and `q` and almost none for `x`
+- [Phase 3]: How well Claude writes with few letters is unmeasured; re-check API docs, model IDs and prices at planning time
+- [Phase 4]: Start stages depend on the Phase 3 measurement
+
+## Deferred Items
+
+Items acknowledged and deferred at milestone close, most recent first:
+
+| Category | Item | Status | Deferred At | Milestone |
+|----------|------|--------|-------------|-----------|
+| *(none)* | | | | |
+
+## Session Continuity
+
+Last session: 2026-12-23 14:15
+Stopped at: Roadmap approved, Phase 1 ready to discuss
+Resume file: None
