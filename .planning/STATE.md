@@ -60,7 +60,7 @@ Progress: [░░░░░░░░░░] 0%
 Decisions are logged in PROJECT.md Key Decisions table.
 Recent decisions affecting current work:
 
-- [Phase 1]: Stages 1 to 5 unlock at up to 8 % measured errors per key, without speed; from stage 6 speed and the stricter error limit ramp up over several stages for all keys
+- [Phase 1]: Stages 1 to 5 unlock at up to 10 % measured errors per key, without speed; from stage 6 speed and the stricter error limit ramp up over several stages for all keys
 - [Phase 2]: Stage 1 introduces its eight keys in small groups; after the maximum duration the next letter still waits
 - [Phase 3]: Interests and text kind may go to Claude only after the user has seen this and agreed; the measurement may cost at most $5 in total
 - [Phase 4]: A running text is never interrupted; drills come between texts

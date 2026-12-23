@@ -51,7 +51,7 @@ Beginners keep going: they get through the first stages without frustration or b
 
 **Less frustration (for everyone, offline)**
 
-- [ ] Stages 1 to 5 unlock on accuracy only, at up to 8 % measured errors per key; from stage 6 on, speed and the stricter error limit come in over several stages
+- [ ] Stages 1 to 5 unlock on accuracy only, at up to 10 % measured errors per key; from stage 6 on, speed and the stricter error limit come in over several stages
 - [ ] A key that blocks progress for too long is practised at normal instead of raised weight for a while
 - [ ] When the error rate rises clearly, or after about 15 to 20 minutes without a pause, the app suggests a break or a change
 - [ ] The display shows the error rate that is really needed, not "max. 8 %"
@@ -101,7 +101,7 @@ Beginners keep going: they get through the first stages without frustration or b
 | Topic texts start in steps, from words to whole texts | Few characters allow no real sentences in the first stages | — Pending |
 | A topic text runs uninterrupted, drills come between texts | Reading flow keeps users interested; Claude covers the weak letters in the text | — Pending |
 | A new letter's phase ends on accuracy or a maximum duration | Nobody should get stuck on one letter | — Pending |
-| Stages 1 to 5 unlock at up to 8 % measured errors, without speed | Beginners should learn accuracy first; today's rule forgives no error in 20 keystrokes | — Pending |
+| Stages 1 to 5 unlock at up to 10 % measured errors, without speed | Beginners should learn accuracy first; today's rule forgives no error in 20 keystrokes | — Pending |
 | From stage 6, speed and the stricter error limit rise step by step for all keys | A sudden jump would be a wall for slow but accurate beginners | — Pending |
 | After the maximum duration, the next letter still waits | The letter is practised in texts meanwhile; unlocking stays tied to accuracy | — Pending |
 | Stage 1 introduces its eight keys in small groups | Eight new keys at once do not fit a single-letter phase | — Pending |

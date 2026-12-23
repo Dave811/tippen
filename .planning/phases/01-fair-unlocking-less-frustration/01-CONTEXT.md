@@ -18,7 +18,7 @@ Not in this phase: the guided practice phase for new letters and the small group
 Numbers marked "start value" are judgment, not evidence, and may be tuned after simulation.
 
 ### Ramp from stage 6
-- **D-01:** Today's full rule (70 % of target WPM, strict error limit) applies again from stage 15. The ramp runs from stage 6 to stage 15 in ten small steps. Stages 1 to 5 use at most 8 % measured errors and ignore speed (already locked by GATE-01).
+- **D-01:** Today's full rule (70 % of target WPM, strict error limit) applies again from stage 15. The ramp runs from stage 6 to stage 15 in ten small steps. Stages 1 to 5 use at most 10 % measured errors and ignore speed (GATE-01; raised from 8 % by the user on 2026-12-23 after the research simulation). The ramp therefore also brings the limit itself from 10 % back to today's 8 %, in the same ten steps.
 - **D-02:** Speed and error limit tighten together, a little of both at each stage, for all unlocked keys.
 - **D-03:** When stage 6 unlocks, the existing "Neu freigeschaltet" banner adds one line, once: from now on speed counts too, only a little at first. No announcement at the later ramp stages.
 
@@ -28,7 +28,7 @@ Numbers marked "start value" are judgment, not evidence, and may be tuned after 
 - **D-06:** If the key is accurate enough but too slow, it shows current and required speed instead, e.g. "f noch etwas schneller: 9 von 11 WPM". Only one demand per key at a time: accuracy first, then speed.
 
 ### Relief for a stuck key
-- **D-07:** A key counts as stuck after about 60 hits on it while it is blocking (start value). Count hits on that key, not wall-clock time or active minutes. A restart must not reset the count.
+- **D-07:** A key counts as stuck after about 60 hits on it while it is blocking (start value). Count hits on that key, not wall-clock time or active minutes. A restart must not reset the count. "Blocking" means every key that has its minimum samples and fails the current rule, not only the key named in the status bar (decided 2026-12-23).
 - **D-08:** Relief lasts about 150 typed words (start value). After that the key may be drilled extra again.
 - **D-09:** During relief all extra practice for that key stops: raised weight, delayed repetition of mistyped words, and extra words with the same letter pair. Mistakes on other keys are repeated as usual. The key still appears at its normal frequency and can become ready meanwhile.
 - **D-10:** The status bar says quietly that the key is resting from extra practice, e.g. "f macht gerade Pause vom Extra-Üben". No banner. The hits still needed stay visible.
@@ -38,6 +38,7 @@ Numbers marked "start value" are judgment, not evidence, and may be tuned after 
 - **D-12:** On a clear rise in errors it offers a break or a change. The change is a button ("Lieber etwas Abwechslung") that switches to text without any extra drilling for about 150 words: the relief mechanism of D-09, applied to all keys.
 - **D-13:** At most one suggestion every 15 minutes, both reasons counted together. Closing one also gives at least 15 minutes of quiet.
 - **D-14:** The time-based suggestion comes after 20 minutes of continuous practice (start value). Two minutes without typing count as a pause and restart the count.
+- **D-15:** The plan includes an optional, `#[ignore]`d test that replays the error-rise detector on a copy of the real database (`TIPPEN_EVAL_DB`, opened read-only) and prints counts only, never keys or text. The user runs it (decided 2026-12-23).
 
 ### Claude's Discretion
 - Exact step values of the ramp, as long as no stage jumps to the full rule (D-01, D-02)

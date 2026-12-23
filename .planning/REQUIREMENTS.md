@@ -9,7 +9,7 @@ Requirements for this project. Each maps to exactly one roadmap phase. Numbers m
 
 ### Unlocking (GATE)
 
-- [ ] **GATE-01**: In stages 1 to 5, the next stage unlocks on accuracy alone: at most 8 % measured errors per key, speed does not count
+- [ ] **GATE-01**: In stages 1 to 5, the next stage unlocks on accuracy alone: at most 10 % measured errors per key, speed does not count
 - [ ] **GATE-02**: From stage 6 on, speed counts for all keys, and the required speed rises over several stages up to today's value (70 % of the target WPM)
 - [ ] **GATE-03**: The user sees for the blocking key exactly what is still missing; the display always agrees with the real unlock rule
 - [ ] **GATE-04**: Existing users keep their stage and history when they update

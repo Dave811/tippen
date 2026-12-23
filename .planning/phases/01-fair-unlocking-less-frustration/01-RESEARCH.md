@@ -5,6 +5,28 @@
 **Confidence:** HIGH for code facts and gate arithmetic, MEDIUM for the proposed design, LOW for anything that depends on how real people type
 
 <user_constraints>
+## Addendum 2026-12-23: user decisions after research (these win over the text below)
+
+1. **Stages 1 to 5 allow 10 % measured errors, not 8 %.** Wherever this file says 8 % for stages 1 to 5, read 10 %. Stage 15 and later stay exactly at today's rule (8 % limit, `z = 0.84`, 70 % speed), so `Rule` needs a third field: `max_err = 0.10 - 0.02 * f`, exactly `GATE_MAX_ERR` at `f = 1`. The limits below are computed from the Wilson formula (`p <= L - z*sqrt(L(1-L)/n)`), not simulated. They replace the ramp table in Pattern 1:
+
+| Stage | max_err | z | Speed share | Limit at n_eff 20.6 | at 40 | at 100 |
+|---|---|---|---|---|---|---|
+| 1-5 | 10.0 % | 0.000 | 0 % | 10.0 % | 10.0 % | 10.0 % |
+| 6 | 9.8 % | 0.084 | 7 % | 9.2 % | 9.4 % | 9.6 % |
+| 7 | 9.6 % | 0.168 | 14 % | 8.5 % | 8.8 % | 9.1 % |
+| 8 | 9.4 % | 0.252 | 21 % | 7.8 % | 8.2 % | 8.7 % |
+| 9 | 9.2 % | 0.336 | 28 % | 7.1 % | 7.7 % | 8.2 % |
+| 10 | 9.0 % | 0.420 | 35 % | 6.4 % | 7.1 % | 7.8 % |
+| 11 | 8.8 % | 0.504 | 42 % | 5.7 % | 6.5 % | 7.4 % |
+| 12 | 8.6 % | 0.588 | 49 % | 5.0 % | 6.0 % | 7.0 % |
+| 13 | 8.4 % | 0.672 | 56 % | 4.3 % | 5.5 % | 6.5 % |
+| 14 | 8.2 % | 0.756 | 63 % | 3.6 % | 4.9 % | 6.1 % |
+| 15+ | 8.0 % | 0.840 | 70 % | 3.0 % | 4.4 % | 5.7 % |
+
+   The simulated unlock times and clean-hit counts for stages 1 to 14 in this file were made with 8 % and are too pessimistic now. Re-run them before quoting them. A user whose stage is already 6 to 14 still gets a rule no stricter than today's.
+2. **Every failing key counts toward the 60 hits (D-07)**, as recommended in Pattern 3.
+3. **The replay test on a database copy is wanted (D-15)**: `#[ignore]`, read-only, counts only, run by the user.
+
 ## User Constraints (from CONTEXT.md)
 
 ### Locked Decisions

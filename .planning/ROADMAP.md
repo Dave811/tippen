@@ -23,7 +23,7 @@ The existing app gets a beginner path first and topic texts second. Phases 1 and
 **Depends on**: Nothing (first phase)
 **Requirements**: GATE-01, GATE-02, GATE-03, GATE-04, GATE-05, EASE-01, EASE-02, EASE-03, EASE-04
 **Success Criteria** (what must be TRUE):
-  1. A slow typist with at most 8 % measured errors on every key gets through stages 1 to 5; typing speed never holds them back there
+  1. A slow typist with at most 10 % measured errors on every key gets through stages 1 to 5; typing speed never holds them back there
   2. From stage 6 on, the required speed and the error limit tighten over several stages for all keys until they reach today's rule; no single stage jumps to the full rule
   3. The user sees what the blocking key still needs, and the next stage unlocks exactly when the display says nothing is missing
   4. A key that has blocked progress for too long stops being drilled extra for a while; after a clear rise in errors or about 15 to 20 minutes without a pause, a dismissible suggestion for a break or change appears without interrupting typing
