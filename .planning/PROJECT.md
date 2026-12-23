@@ -30,7 +30,7 @@ Beginners keep going: they get through the first stages without frustration or b
 
 **Topics and texts (with API key)**
 
-- [ ] Claude suggests topics and asks one or two follow-up questions; the user answers everything by clicking
+- [ ] Claude suggests topics and asks one or two follow-up questions; the user answers everything by clicking, can pick several topics, load other suggestions and change the choice later
 - [ ] The user picks a kind of text: informative, short story, funny, or everyday life and dialogues
 - [ ] Topic texts grow with the unlocked characters: words and word groups first, then short lower-case sentences, later whole texts
 - [ ] A running topic text is not interrupted; Claude works the weak letters into it, and targeted drills come between texts
@@ -41,13 +41,19 @@ Beginners keep going: they get through the first stages without frustration or b
 **New letters**
 
 - [ ] A new letter gets its own targeted practice phase
-- [ ] The phase ends when accuracy is good enough or a maximum duration is reached; then the app goes to texts and keeps practising the letter there
+- [ ] The phase ends when accuracy is good enough or a maximum duration is reached; then the app goes to texts and keeps practising the letter there, and the next letter waits until it is ready
+- [ ] In stage 1, the eight keys come in small groups one after another
+- [ ] The user sees the progress of the phase and can skip it
+
+**Claude costs and reliability**
+
+- [ ] The monthly budget covers every model and every billed request; stalled or failing requests stop
 
 **Less frustration (for everyone, offline)**
 
-- [ ] Stages 1 to 5 unlock on accuracy only; speed counts after that
+- [ ] Stages 1 to 5 unlock on accuracy only, at up to 8 % measured errors per key; from stage 6 on, speed and the stricter error limit come in over several stages
 - [ ] A key that blocks progress for too long is practised at normal instead of raised weight for a while
-- [ ] When the error rate rises clearly, the app suggests a break or a change
+- [ ] When the error rate rises clearly, or after about 15 to 20 minutes without a pause, the app suggests a break or a change
 - [ ] The display shows the error rate that is really needed, not "max. 8 %"
 
 ### Out of Scope
@@ -95,7 +101,11 @@ Beginners keep going: they get through the first stages without frustration or b
 | Topic texts start in steps, from words to whole texts | Few characters allow no real sentences in the first stages | — Pending |
 | A topic text runs uninterrupted, drills come between texts | Reading flow keeps users interested; Claude covers the weak letters in the text | — Pending |
 | A new letter's phase ends on accuracy or a maximum duration | Nobody should get stuck on one letter | — Pending |
-| Speed counts only after stage 5 | Beginners should learn accuracy first | — Pending |
+| Stages 1 to 5 unlock at up to 8 % measured errors, without speed | Beginners should learn accuracy first; today's rule forgives no error in 20 keystrokes | — Pending |
+| From stage 6, speed and the stricter error limit rise step by step for all keys | A sudden jump would be a wall for slow but accurate beginners | — Pending |
+| After the maximum duration, the next letter still waits | The letter is practised in texts meanwhile; unlocking stays tied to accuracy | — Pending |
+| Stage 1 introduces its eight keys in small groups | Eight new keys at once do not fit a single-letter phase | — Pending |
+| A paid measurement of at most $5 sets the start stages for words, sentences and whole texts | How well Claude writes with few letters is unmeasured | — Pending |
 | Stay with Rust, no move to Rattle | Rattle is an unmaintained research preview (x86-64 Linux only), has no known replacement for egui, SQLite, ureq or the Windows API, and does not help these requirements. Check again when Windows is officially and stably supported; first candidate would be `src/model/` | — Pending |
 
 ## Evolution
@@ -116,4 +126,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-12-23 after initialization*
+*Last updated: 2026-12-23 after defining requirements*
