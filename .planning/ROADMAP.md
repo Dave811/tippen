@@ -28,7 +28,13 @@ The existing app gets a beginner path first and topic texts second. Phases 1 and
   3. The user sees what the blocking key still needs, and the next stage unlocks exactly when the display says nothing is missing
   4. A key that has blocked progress for too long stops being drilled extra for a while; after a clear rise in errors or about 15 to 20 minutes without a pause, a dismissible suggestion for a break or change appears without interrupting typing
   5. A user who updates with an existing database finds the same stage and history as before
-**Plans**: TBD
+**Plans:** 3 plans
+
+Plans:
+- [ ] 01-01-PLAN.md — Unlock rule by stage, exact display of what is missing, speed line at stage 6
+- [ ] 01-02-PLAN.md — Rest from extra practice for a stuck key
+- [ ] 01-03-PLAN.md — Break and change suggestion, replay test on a database copy
+
 **UI hint**: yes
 
 ### Phase 2: Guided New Letters
@@ -85,7 +91,7 @@ Phases execute in numeric order: 1 → 2 → 3 → 4
 
 | Phase | Plans Complete | Status | Completed |
 |-------|----------------|--------|-----------|
-| 1. Fair Unlocking, Less Frustration | 0/TBD | Not started | - |
+| 1. Fair Unlocking, Less Frustration | 0/3 | Not started | - |
 | 2. Guided New Letters | 0/TBD | Not started | - |
 | 3. Topics and First Topic Words | 0/TBD | Not started | - |
 | 4. Topic Sentences and Whole Texts | 0/TBD | Not started | - |
