@@ -1,9 +1,6 @@
-<!-- bmad:context -->
-<!-- Verified 2026-12-21 against ed50b7c plus the uncommitted src/, Cargo.toml, Cargo.lock, _bmad/. Managed by bmad-project-context; edits inside this block are replaced on refresh. Keep anything you want preserved outside the markers. -->
-
 ## Tippen
 
-Adaptive touch-typing trainer for German QWERTZ: no lessons, the user just types, and a local weakness model (wrong keys, slow keys, problem combinations, rhythm) picks practice text that drills exactly those. Single Rust crate (edition 2024), egui/eframe 0.38 GUI, Windows only, one user. BMad is set up (`_bmad/`); its planning artifacts and tickets go to `_bmad-output/` (empty so far). Until they exist, the code is the source of truth.
+Adaptive touch-typing trainer for German QWERTZ: no lessons, the user just types, and a local weakness model (wrong keys, slow keys, problem combinations, rhythm) picks practice text that drills exactly those. Single Rust crate (edition 2024), egui/eframe 0.38 GUI, Windows only, one user. Planning uses GSD (`.planning/`, `/gsd-*` commands), not BMad. `_bmad-output/` holds the old BMad epic, architecture and tickets, kept for reference only (git-ignored); the code is the source of truth.
 
 ## Policy
 
@@ -11,7 +8,6 @@ Adaptive touch-typing trainer for German QWERTZ: no lessons, the user just types
 - Never log typed text or key identities, and never send them anywhere; Claude requests carry only the unlocked charset and the weak letters/pairs.
 - Never store the Anthropic API key in SQLite, settings or logs; use the Windows Credential Manager (`claude::store_key`) or the `ANTHROPIC_API_KEY` env var.
 - Layout scope is German QWERTZ only (incl. ä ö ü ß, AltGr, dead keys); do not add other layouts.
-- Never hand-edit `_bmad/scripts/` or `_bmad/method/`; `bmad setup` overwrites them. Put skill overrides in `_bmad/custom/` via the `bmad-customize` skill, and change settings in `_bmad/config.toml` through the BMad Agent.
 
 ## Where things are
 
@@ -35,5 +31,3 @@ Adaptive touch-typing trainer for German QWERTZ: no lessons, the user just types
 - Compute local dates (daily goal, streak) with `jiff`, never UTC or hand-rolled date math.
 - Claude API: send `anthropic-version: 2026-10-21` and never `temperature`/`top_p`/`top_k` (HTTP 400; guarded by test `body_has_no_sampling_params`); the model ID is a user setting (`claude_model`), never with a date suffix; re-validate every returned sentence against the unlocked charset and fall back to local text silently on any error.
 - Practice text uses post-1996 spelling only (no Gutenberg) and is NFC-normalized; `corpus.rs` is self-written, so check the license before adding any third-party source (Tatoeba German is CC BY 2.0 FR; Leipzig is unclear, CC BY vs CC BY-NC).
-
-<!-- /bmad:context -->

@@ -425,9 +425,9 @@ fn false_alarms(p: f64, seeds: u64) -> usize {
 | A4 | The noise levels resemble real typing | Pattern 4 | False alarms or misses differ from the table |
 | A5 | Clicking a `Sense::CLICK` button in the banner has no other side effect on typing | Pattern 5 | Check manually |
 
-## Open Questions
+## Open Questions (RESOLVED)
 
-1. **Is 8 % measured lenient enough?** It is locked and satisfies success criterion 1 as written, but all keys must pass at once. Simulated (uniform keys, independent errors, median positions until unlock):
+1. **RESOLVED: 10 % instead of 8 % in stages 1 to 5 (user decision, see addendum; the numbers below are for the old 8 %).** **Is 8 % measured lenient enough?** It is locked and satisfies success criterion 1 as written, but all keys must pass at once. Simulated (uniform keys, independent errors, median positions until unlock):
 
    | True error rate on every key | 3 % | 5 % | 6 % | 8 % |
    |---|---|---|---|---|
@@ -437,8 +437,8 @@ fn false_alarms(p: f64, seeds: u64) -> usize {
    | 20 keys, full rule | 2 810 | over 30 000 | over 30 000 | over 30 000 |
 
    Real practice drills the blocker more, so these are rough. The full rule's difficulty is today's behaviour. Recommendation: build as decided, tell the user these numbers in the plan summary, and do not change thresholds without asking.
-2. **Real error variation.** Not measured: that would mean reading the user's typing history, which was not requested. An optional ignored test on a DB copy (`TIPPEN_EVAL_DB`, numbers only) could replay the detector and count alarms before the values are fixed. Recommend offering it to the user.
-3. **Capitals** are not gated (see Current Code Facts). Out of scope here.
+2. **RESOLVED: the ignored replay test is included (D-15).** **Real error variation.** Not measured: that would mean reading the user's typing history, which was not requested. An optional ignored test on a DB copy (`TIPPEN_EVAL_DB`, numbers only) could replay the detector and count alarms before the values are fixed. Recommend offering it to the user.
+3. **RESOLVED: out of scope for this phase, behaviour unchanged.** **Capitals** are not gated (see Current Code Facts). Out of scope here.
 
 ## Environment Availability
 

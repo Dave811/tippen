@@ -30,7 +30,7 @@ Numbers marked "start value" are judgment, not evidence, and may be tuned after 
 ### Relief for a stuck key
 - **D-07:** A key counts as stuck after about 60 hits on it while it is blocking (start value). Count hits on that key, not wall-clock time or active minutes. A restart must not reset the count. "Blocking" means every key that has its minimum samples and fails the current rule, not only the key named in the status bar (decided 2026-12-23).
 - **D-08:** Relief lasts about 150 typed words (start value). After that the key may be drilled extra again.
-- **D-09:** During relief all extra practice for that key stops: raised weight, delayed repetition of mistyped words, and extra words with the same letter pair. Mistakes on other keys are repeated as usual. The key still appears at its normal frequency and can become ready meanwhile.
+- **D-09:** During relief all extra practice for that key stops: raised weight, delayed repetition of mistyped words, and extra words with the same letter pair. Mistakes on other keys are repeated as usual. That includes a word mistyped on both the resting key and another key: it is repeated for the other key. While any key rests, no cached Claude sentences are injected at all, because they do not record which key they drill; they stay stored for later (both decided 2026-12-23). The key still appears at its normal frequency and can become ready meanwhile.
 - **D-10:** The status bar says quietly that the key is resting from extra practice, e.g. "f macht gerade Pause vom Extra-Üben". No banner. The hits still needed stay visible.
 
 ### Break and change suggestion
